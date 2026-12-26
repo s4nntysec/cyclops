@@ -247,12 +247,17 @@ O binário não carrega `.env` automaticamente; o `.env` é usado pelo Docker Co
 Para testar o fluxo completo sem OpenAEV/FortiSIEM reais, use o `simlab` (simulador local em memória das APIs OpenAEV e FortiSIEM, sem Docker):
 
 ```bash
-./lab/up.sh            # sobe Postgres (banco cyclops_lab) + simlab + CyclOps em :8080
-python3 lab/demo.py    # roda uma missão real de 3 passos contra o simulador
-./lab/down.sh
+make build-web          # exporta a UI que será embutida no binário Go
+make lab-up             # equivale a ./lab/up.sh
+python3 lab/demo.py     # roda uma missão de 3 passos contra o simulador
+make lab-down           # encerra CyclOps + simlab; mantém o banco
 ```
 
-Login padrão do lab: `admin` / `cyclops-lab-admin-2026`. O catálogo do lab é `lab/injects.yaml` (janelas curtas, 8s) e o perfil simulado cobre `detected`, `partial` e `miss`. Detalhes, portas, variáveis e endpoints de controle (`/__lab/state`, `/__lab/events`) em [`lab/README.md`](lab/README.md).
+Esse é um ambiente local de desenvolvimento, não o servidor Next.js (`npm run dev`) nem o Compose de produção: a UI é exportada para arquivos estáticos e servida embutida pelo binário Go. É necessário ter Go, `psql`/`createdb` e um PostgreSQL local já em execução; `lab-up` cria o banco `cyclops_lab` se necessário, compila CyclOps e os simuladores e inicia o app em `:8080` e os simuladores em `127.0.0.1:18080` e `127.0.0.1:18081`. Acesse o app em `http://127.0.0.1:8080`. O `make build-web` deve ser repetido quando a UI mudar.
+
+**Atenção:** o servidor CyclOps escuta em todas as interfaces na porta 8080; mantenha esse laboratório em uma rede confiável.
+
+Login padrão do lab: `admin` / `cyclops-lab-admin-2026`. O catálogo do lab é `lab/injects.yaml` (janelas curtas, 8s) e o perfil simulado cobre `detected`, `partial` e `miss`. O banco permanece após `lab-down`. Detalhes, portas, variáveis e endpoints de controle (`/__lab/state`, `/__lab/events`) em [`lab/README.md`](lab/README.md).
 
 ---
 

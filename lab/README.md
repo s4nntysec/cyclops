@@ -30,17 +30,25 @@ são semeados para provar que o correlator só conta o que cai em
 
 ## Subir e usar
 
-Pré-requisitos: Go, `psql` e um PostgreSQL local acessível com o seu usuário
-(ex.: Homebrew `postgresql@17`). O script cria o banco `cyclops_lab` se não
-existir.
+Pré-requisitos: Go, `psql`, `curl` e um PostgreSQL local já em execução e
+acessível com o seu usuário (ex.: Homebrew `postgresql@17`). O script cria o
+banco `cyclops_lab` se não existir; ele não inicia nem encerra o servidor
+PostgreSQL.
 
 ```bash
-./lab/up.sh                        # http://127.0.0.1:8080  (admin / cyclops-lab-admin-2026)
+make build-web                     # exporta a UI estática para embutir no binário Go
+make lab-up                        # equivale a ./lab/up.sh; abre http://127.0.0.1:8080
 python3 lab/demo.py                # missão real de 3 passos (catálogo aprovado)
 python3 lab/demo.py --autonomous --host canary-linux-01 --steps 4 --generated 2
                                    # missão autônoma: o LLM cria/autoaprova/executa injects
-./lab/down.sh                      # encerra simlab + CyclOps (mantém o banco)
+make lab-down                      # encerra simlab + CyclOps (mantém o banco)
 ```
+
+O frontend não roda como servidor Next.js de desenvolvimento: `make build-web`
+gera os arquivos estáticos e o binário Go os serve pela UI embutida. Repita
+`make build-web` após alterar o frontend e depois execute `make lab-up` para
+recompilar e reiniciar CyclOps. Login padrão: `admin` /
+`cyclops-lab-admin-2026`.
 
 ### Modo autônomo no lab
 
@@ -72,6 +80,8 @@ O `up.sh` compila `bin/simlab` e `bin/cyclops`, inicia o simulador nas portas
 `18080` (OpenAEV) e `18081` (FortiSIEM), e o CyclOps em `:8080` usando o
 catálogo `lab/injects.yaml` (janelas de detecção curtas, 8s, e
 `CYCLOPS_INGESTION_GRACE_SECONDS=2` para cada campanha levar ~10s).
+O simulador fica vinculado a loopback; o servidor CyclOps escuta em todas as
+interfaces, então mantenha a porta 8080 em uma rede confiável.
 
 Variáveis úteis:
 
