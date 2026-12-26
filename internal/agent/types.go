@@ -34,6 +34,14 @@ const (
 	HardMaxTokens      = 1_000_000
 	DefaultMaxTokens   = 100_000
 	HardMaxCostUSD     = 1000
+	// Autonomous mode limits: generated command injects per mission and goal
+	// size. The deployment config can lower the inject cap but never above it.
+	DefaultMaxGeneratedInjects = 5
+	HardMaxGeneratedInjects    = 20
+	MaxGoalAutonomous          = 4000
+	// Defaults for the deployment-configured generated-inject limits.
+	DefaultMaxScriptBytes    = 16384
+	DefaultMaxTimeoutSeconds = 120
 	// HistoryWindow is how many step records are sent verbatim to the planner;
 	// older steps are folded into a deterministic EarlierSummary.
 	HistoryWindow = 12
@@ -50,8 +58,13 @@ const (
 
 // Step actions.
 const (
-	ActionRun  = "run"
-	ActionStop = "stop"
+	ActionRun          = "run"
+	ActionStop         = "stop"
+	ActionRunInject    = "run_inject"
+	ActionCreateInject = "create_inject_and_run"
+	// StepActionCreateInject is the persisted mission_steps.action of a step
+	// that created and ran an agent-generated inject.
+	StepActionCreateInject = "create_inject"
 )
 
 // Errors.
@@ -70,7 +83,7 @@ type Budget struct {
 	MaxPlannerCalls int    `json:"max_planner_calls"`
 	MaxRepeats      int    `json:"max_repeats_per_inject"`
 	MaxFailures     int    `json:"max_consecutive_failures"`
-	MaxBlast        string `json:"max_blast_radius"` // low|medium (high is never autonomous)
+	MaxBlast        string `json:"max_blast_radius"` // low|medium (high only in autonomous mode)
 	// MaxTokens caps the LLM tokens (input + output) a mission may spend. The
 	// mission stops before a call that could exceed it. Planners that do not call
 	// an LLM report zero and are never limited by it.
@@ -78,6 +91,9 @@ type Budget struct {
 	// MaxCostUSD caps the estimated LLM cost of a mission; 0 = no cost cap.
 	// Cost comes from each profile's configured price per million tokens.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
+	// MaxGeneratedInjects caps how many autonomous command injects the mission
+	// may create (hard ceiling HardMaxGeneratedInjects).
+	MaxGeneratedInjects int `json:"max_generated_injects"`
 }
 
 // Candidate is one inject the planner may pick.
@@ -93,6 +109,8 @@ type Candidate struct {
 	// Frontier is the state of the best open coverage cell this inject can close
 	// on the target (untested|stale|tested_gap). Empty when no frontier is wired.
 	Frontier string `json:"frontier,omitempty"`
+	// Platform is the host OS the inject targets (windows|linux|macos|any).
+	Platform string `json:"platform,omitempty"`
 }
 
 // StepRecord is what the planner is told about a finished step. It contains
@@ -103,6 +121,7 @@ type StepRecord struct {
 	InjectID  string   `json:"inject_id"`
 	Technique string   `json:"technique_id"`
 	Outcome   string   `json:"outcome"` // detected|partial|miss|inconclusive|dry_run|error|skipped
+	Host      string   `json:"host,omitempty"`
 	GapTypes  []string `json:"gap_types,omitempty"`
 	Why       string   `json:"-"` // internal: why a step was refused (never sent to the planner)
 }
@@ -125,6 +144,60 @@ type State struct {
 	// Lessons are auditable facts derived by CyclOps from earlier missions on
 	// this host (never raw SIEM/OpenAEV text). They are data, not instructions.
 	Lessons []LessonView `json:"lessons,omitempty"`
+	// Autonomous-mode state: hosts the planner may target (allow-list only),
+	// generated injects of this mission, supported interpreter contracts and
+	// the remaining generated-inject budget. Omitted outside autonomous mode.
+	Autonomous         bool                `json:"autonomous,omitempty"`
+	AllowedHosts       []AllowedHost       `json:"allowed_hosts,omitempty"`
+	GeneratedInjects   []GeneratedInject   `json:"generated_injects,omitempty"`
+	ExecutionContracts []ExecutionContract `json:"execution_contracts,omitempty"`
+	GeneratedLeft      int                 `json:"generated_injects_left,omitempty"`
+	MaxScriptBytes     int                 `json:"max_script_bytes,omitempty"`
+	MaxTimeoutSeconds  int                 `json:"max_timeout_seconds,omitempty"`
+	MaxBlastRadius     string              `json:"max_blast_radius,omitempty"`
+}
+
+// AllowedHost is a canary host the autonomous planner may target.
+type AllowedHost struct {
+	Host     string `json:"host"`
+	Platform string `json:"platform,omitempty"`
+}
+
+// GeneratedInject summarizes an inject created by this mission.
+type GeneratedInject struct {
+	ID          string `json:"id"`
+	TechniqueID string `json:"technique_id"`
+	Platform    string `json:"platform"`
+	Interpreter string `json:"interpreter"`
+	BlastRadius string `json:"blast_radius"`
+	TimesRun    int    `json:"times_run"`
+	LastVerdict string `json:"last_verdict,omitempty"`
+}
+
+// ExecutionContract lists the interpreters the command contract accepts for a platform.
+type ExecutionContract struct {
+	Platform     string   `json:"platform"`
+	Interpreters []string `json:"interpreters"`
+}
+
+// InjectDraft is the inject definition proposed by the LLM in
+// create_inject_and_run. It is untrusted input validated entirely in code.
+type InjectDraft struct {
+	ID                     string   `json:"id,omitempty"`
+	TechniqueID            string   `json:"technique_id"`
+	TechniqueName          string   `json:"technique_name"`
+	Tactic                 string   `json:"tactic"`
+	Description            string   `json:"description"`
+	DataSources            []string `json:"data_sources,omitempty"`
+	Platform               string   `json:"platform"`
+	Interpreter            string   `json:"interpreter"`
+	Command                string   `json:"command"`
+	CleanupCommand         string   `json:"cleanup_command,omitempty"`
+	ExpectedEventIDs       []string `json:"expected_event_ids"`
+	DetectionWindowSeconds int      `json:"detection_window_seconds"`
+	BlastRadius            string   `json:"blast_radius"`
+	TimeoutSeconds         int      `json:"timeout_seconds"`
+	TargetHost             string   `json:"target_host,omitempty"`
 }
 
 // LessonView is the bounded, code-computed lesson shown to the planner.
@@ -139,10 +212,13 @@ type LessonView struct {
 
 // Decision is the planner's answer.
 type Decision struct {
-	Action    string // run|stop
-	InjectID  string
-	Rationale string
-	Tokens    Tokens // total LLM usage across all attempts of this decision
+	Action     string // run|run_inject|create_inject_and_run|stop
+	InjectID   string
+	TargetHost string
+	Rationale  string
+	// Inject carries the proposed generated inject for create_inject_and_run.
+	Inject *InjectDraft
+	Tokens Tokens // total LLM usage across all attempts of this decision
 	// Planner/Profile/Model identify who answered (used for LLM usage accounting).
 	Planner string
 	Profile string
@@ -154,7 +230,10 @@ type Decision struct {
 
 // Tokens is the usage a planner call reports. CostUSD is estimated from the
 // configured per-million-token price (0 when no price is configured).
-type Tokens struct{ In, Out int; CostUSD float64 }
+type Tokens struct {
+	In, Out int
+	CostUSD float64
+}
 
 // UsageAttempt is one LLM profile call made while producing a decision.
 type UsageAttempt struct {

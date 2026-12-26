@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/soow-sigma/cyclops/internal/catalog"
 	"github.com/soow-sigma/cyclops/internal/governor"
 	"github.com/soow-sigma/cyclops/internal/orchestrator"
 	"github.com/soow-sigma/cyclops/internal/storage"
@@ -21,15 +22,16 @@ const outcomeThrottled = "throttled"
 var blastRank = map[string]int{"low": 1, "medium": 2, "high": 3}
 
 type usage struct {
-	Steps, Calls, Rejected, Failures int
-	TokensIn, TokensOut, MaxCall     int     // LLM tokens; MaxCall is the largest single call so far
-	CostUSD, MaxCallCost             float64 // estimated LLM cost; MaxCallCost is the largest single call so far
-	Summary                          string  // deterministic end-of-mission report
+	Steps, Calls, Rejected, Failures, Generated int
+	TokensIn, TokensOut, MaxCall                int     // LLM tokens; MaxCall is the largest single call so far
+	CostUSD, MaxCallCost                        float64 // estimated LLM cost; MaxCallCost is the largest single call so far
+	Summary                                     string  // deterministic end-of-mission report
 }
 
 func (u usage) m() map[string]any {
 	out := map[string]any{"steps": u.Steps, "planner_calls": u.Calls, "rejected_decisions": u.Rejected, "consecutive_failures": u.Failures,
-		"tokens_in": u.TokensIn, "tokens_out": u.TokensOut, "tokens_total": u.TokensIn + u.TokensOut}
+		"generated_injects": u.Generated,
+		"tokens_in":         u.TokensIn, "tokens_out": u.TokensOut, "tokens_total": u.TokensIn + u.TokensOut}
 	if u.CostUSD > 0 {
 		out["cost_usd"] = u.CostUSD
 	}
@@ -126,19 +128,24 @@ func compactHistory(history []StepRecord, window int) ([]StepRecord, string) {
 
 // eligible computes the only injects the planner may pick: approved, within the
 // mission's blast ceiling (and never high), under the repeat cap.
-func (m *Manager) eligible(b Budget, platform string, runs map[string]int, last map[string]string) []Candidate {
+func (m *Manager) eligible(b Budget, missionID, platform string, runs map[string]int, last map[string]string) []Candidate {
 	ceil := blastRank[b.MaxBlast]
 	var out []Candidate
 	for _, in := range m.cat.ListApproved() {
+		// Agent-generated injects are mission-scoped: only their own mission may
+		// reuse them while they are auto-approved.
+		if in.Source == catalog.SourceAgent && in.MissionID != missionID {
+			continue
+		}
 		r := blastRank[strings.ToLower(in.BlastRadius)]
 		if p := strings.ToLower(in.Platform); platform != "" && p != "" && p != "any" && p != platform {
 			continue
 		}
-		if r == 0 || r > ceil || r >= blastRank["high"] || runs[in.ID] >= b.MaxRepeats {
+		if r == 0 || r > ceil || r >= blastRank["high"] && b.MaxBlast != "high" || runs[in.ID] >= b.MaxRepeats {
 			continue
 		}
 		out = append(out, Candidate{ID: in.ID, TechniqueID: in.TechniqueID, TechniqueName: in.TechniqueName,
-			Tactic: in.Tactic, BlastRadius: in.BlastRadius, Description: in.Description,
+			Tactic: in.Tactic, BlastRadius: in.BlastRadius, Description: in.Description, Platform: in.Platform,
 			TimesRun: runs[in.ID], LastVerdict: last[in.ID]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -184,11 +191,12 @@ func plannerUsesLLM(p Planner) bool {
 
 func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 	var (
-		u       usage
-		history []StepRecord
-		runs    = map[string]int{}
-		last    = map[string]string{}
-		start   = m.opt.Now()
+		u         usage
+		history   []StepRecord
+		runs      = map[string]int{}
+		last      = map[string]string{}
+		generated []catalog.InjectSpec
+		start     = m.opt.Now()
 	)
 	finish := func(status, reason string) {
 		u.Summary = summarize(history, u, reason)
@@ -196,6 +204,9 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 		fctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		m.closeIntents(fctx, mis.ID, "mission "+status)
+		if mis.Autonomous || len(generated) > 0 {
+			m.revokeMissionInjects(fctx, mis.ID)
+		}
 		err := m.st.FinishMission(fctx, mis.ID, status, reason, u.m())
 		if err != nil && !errors.Is(err, storage.ErrNotPending) {
 			slog.Warn("agent: finish mission", "mission", mis.ID, "err", err)
@@ -206,14 +217,24 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 		}
 		m.audit(fctx, mis.ID, "mission_"+status, mis.InitiatedBy, map[string]any{"reason": reason, "usage": u.m()})
 	}
-	platform := ""
-	if m.opt.HostPlatform != nil {
-		if p, err := m.opt.HostPlatform(ctx, mis.TargetHost); err != nil {
-			slog.Warn("agent: could not determine host platform; offering every inject", "mission", mis.ID, "err", err)
-		} else {
-			platform = strings.ToLower(p)
+
+	// Host allow-list and platforms (autonomous missions may choose any canary;
+	// a fixed target host narrows the list to that host).
+	var hosts []AllowedHost
+	hostPlatforms := map[string]string{}
+	if mis.Autonomous {
+		hosts, hostPlatforms = m.allowedHostsFor(ctx, mis)
+	} else if mis.TargetHost != "" {
+		hosts = []AllowedHost{{Host: mis.TargetHost}}
+		if m.opt.HostPlatform != nil {
+			if p, err := m.opt.HostPlatform(ctx, mis.TargetHost); err != nil {
+				slog.Warn("agent: could not determine host platform; offering every inject", "mission", mis.ID, "err", err)
+			} else {
+				hostPlatforms[strings.ToLower(strings.TrimSpace(mis.TargetHost))] = strings.ToLower(strings.TrimSpace(p))
+			}
 		}
 	}
+	platform := strings.ToLower(strings.TrimSpace(hostPlatforms[strings.ToLower(strings.TrimSpace(mis.TargetHost))]))
 	deadline := start.Add(time.Duration(b.MaxDurationSecs) * time.Second)
 
 	for seq := 1; ; {
@@ -251,7 +272,7 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 				return
 			}
 		}
-		cands := m.eligible(b, platform, runs, last)
+		cands := m.eligible(b, mis.ID.String(), platform, runs, last)
 		openCells, frontierOn := 0, false
 		if m.opt.Frontier != nil {
 			if fc, n, err := m.applyFrontier(ctx, mis, platform, cands); err != nil {
@@ -261,7 +282,7 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 				cands, openCells, frontierOn = fc, n, true
 			}
 		}
-		if len(cands) == 0 {
+		if len(cands) == 0 && !mis.Autonomous {
 			why := "no eligible inject left within the budget"
 			if frontierOn && openCells == 0 {
 				why = "coverage frontier is closed: no open cell left on this host"
@@ -274,6 +295,27 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 		st := State{Goal: mis.Goal, TargetHost: mis.TargetHost, Mode: mis.Mode, StepsLeft: b.MaxSteps - u.Steps,
 			CallsLeft: b.MaxPlannerCalls - u.Calls, SecondsLeft: int(deadline.Sub(m.opt.Now()).Seconds()),
 			OpenCells: openCells, Candidates: cands, History: stateHist, EarlierSteps: earlier}
+		if mis.Autonomous {
+			st.Autonomous = true
+			st.AllowedHosts = hosts
+			st.ExecutionContracts = executionContracts()
+			st.GeneratedLeft = b.MaxGeneratedInjects - u.Generated
+			if st.GeneratedLeft < 0 {
+				st.GeneratedLeft = 0
+			}
+			st.MaxScriptBytes = m.opt.Autonomous.MaxScriptBytes
+			st.MaxTimeoutSeconds = m.opt.Autonomous.MaxTimeoutSeconds
+			st.MaxBlastRadius = b.MaxBlast
+			if len(generated) > 0 {
+				st.GeneratedInjects = make([]GeneratedInject, 0, len(generated))
+				for _, g := range generated {
+					st.GeneratedInjects = append(st.GeneratedInjects, GeneratedInject{
+						ID: g.ID, TechniqueID: g.TechniqueID, Platform: g.Platform, Interpreter: g.Interpreter,
+						BlastRadius: g.BlastRadius, TimesRun: runs[g.ID], LastVerdict: last[g.ID],
+					})
+				}
+			}
+		}
 		if m.opt.Lessons != nil {
 			if ls, err := m.opt.Lessons.ListLessons(ctx, mis.TargetHost, 10); err != nil {
 				slog.Warn("agent: lessons unavailable for planning", "mission", mis.ID, "err", err)
@@ -294,29 +336,112 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 			m.persist(ctx, mis, u)
 			continue
 		}
+		reject := func(action, reason string, extra map[string]any) {
+			u.Rejected++
+			u.Failures++
+			payload := map[string]any{"action": truncate(action, 60), "reason": truncate(reason, 300)}
+			for k, v := range extra {
+				payload[k] = v
+			}
+			m.audit(ctx, mis.ID, "mission_decision_rejected", "agent", payload)
+			m.persist(ctx, mis, u)
+		}
+
+		var (
+			pick       *Candidate
+			chosenHost string
+		)
 		switch d.Action {
 		case ActionStop:
 			m.recordStop(ctx, mis, seq, d.Rationale)
 			finish(StatusCompleted, "planner stopped: "+truncate(d.Rationale, 200))
 			return
-		case ActionRun:
-		default:
-			u.Rejected++
-			u.Failures++
-			m.persist(ctx, mis, u)
-			continue
-		}
-		var pick *Candidate
-		for i := range cands {
-			if cands[i].ID == d.InjectID {
-				pick = &cands[i]
+		case ActionRun, ActionRunInject:
+			for i := range cands {
+				if cands[i].ID == d.InjectID {
+					pick = &cands[i]
+				}
 			}
-		}
-		if pick == nil { // not in the code-computed list: refuse, never run
-			u.Rejected++
-			u.Failures++
-			m.audit(ctx, mis.ID, "mission_decision_rejected", "agent", map[string]any{"inject_id": truncate(d.InjectID, 80)})
-			m.persist(ctx, mis, u)
+			if pick == nil { // not in the code-computed list: refuse, never run
+				reject(d.Action, "inject_id is not an eligible candidate", map[string]any{"inject_id": truncate(d.InjectID, 80)})
+				continue
+			}
+			host, hp, herr := resolveTarget(mis, d.TargetHost, hosts)
+			if herr != nil {
+				reject(d.Action, herr.Error(), map[string]any{"inject_id": pick.ID, "target_host": truncate(d.TargetHost, 80)})
+				continue
+			}
+			if mis.Autonomous {
+				p := strings.ToLower(strings.TrimSpace(pick.Platform))
+				if hp != "" && p != "" && p != "any" && p != hp {
+					reject(d.Action, fmt.Sprintf("inject platform %q does not match host platform %q", p, hp),
+						map[string]any{"inject_id": pick.ID, "target_host": host})
+					continue
+				}
+			}
+			chosenHost = host
+		case ActionCreateInject:
+			if !mis.Autonomous {
+				reject(d.Action, "create_inject_and_run is only allowed in autonomous mode", nil)
+				continue
+			}
+			if u.Generated >= b.MaxGeneratedInjects {
+				reject(d.Action, "generated inject budget used", map[string]any{"max_generated_injects": b.MaxGeneratedInjects})
+				continue
+			}
+			host, hp, herr := resolveTarget(mis, d.TargetHost, hosts)
+			if herr != nil {
+				reject(d.Action, herr.Error(), map[string]any{"target_host": truncate(d.TargetHost, 80)})
+				continue
+			}
+			spec, verr := m.buildGeneratedSpec(mis, d, d.Inject, host, hp, b, seq)
+			if verr != nil {
+				reject(d.Action, "invalid generated inject: "+verr.Error(), map[string]any{"target_host": host})
+				continue
+			}
+			if mis.DryRun {
+				// Dry run validates and records the plan but never persists the
+				// inject, creates an intent or contacts ThreatOps.
+				spec.Approved = false
+				spec.ApprovedBy = ""
+				m.auditGenerated(ctx, mis, spec, host, d.Rationale, true)
+				out := "dry_run"
+				injectID := spec.ID
+				step := &storage.MissionStep{MissionID: mis.ID, Seq: seq, Action: StepActionCreateInject,
+					InjectID: &injectID, Rationale: truncate(d.Rationale, 500), Outcome: &out}
+				if ierr := m.st.InsertMissionStep(context.WithoutCancel(ctx), step); ierr != nil {
+					slog.Warn("agent: record generated step", "mission", mis.ID, "err", ierr)
+				}
+				generated = append(generated, spec)
+				u.Generated++
+				u.Steps++
+				history = append(history, StepRecord{Seq: seq, InjectID: spec.ID, Technique: spec.TechniqueID, Outcome: "dry_run", Host: host})
+				m.persist(ctx, mis, u)
+				seq++
+				m.debounce(ctx)
+				continue
+			}
+			if !m.opt.Autonomous.AutoApprove {
+				reject(d.Action, "autonomous auto-approval is disabled (CYCLOPS_AUTONOMOUS_AUTO_APPROVE)", nil)
+				continue
+			}
+			if ctx.Err() != nil {
+				continue // aborted while deciding: never persist a new inject
+			}
+			added, perr := m.persistGenerated(ctx, mis, spec)
+			if perr != nil {
+				reject(d.Action, "could not persist generated inject", map[string]any{"target_host": host})
+				slog.Warn("agent: persist generated inject", "mission", mis.ID, "err", perr)
+				continue
+			}
+			u.Generated++
+			generated = append(generated, *added)
+			m.auditGenerated(ctx, mis, *added, host, d.Rationale, false)
+			pick = &Candidate{ID: added.ID, TechniqueID: added.TechniqueID, TechniqueName: added.TechniqueName,
+				Tactic: added.Tactic, BlastRadius: added.BlastRadius, Description: added.Description, Platform: added.Platform}
+			chosenHost = host
+		default:
+			reject(d.Action, "unknown action", nil)
 			continue
 		}
 
@@ -325,7 +450,7 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 		// failure means "do not run": the audit trail is not optional.
 		ch := m.registerPending(mis.ID)
 		in := &storage.Intent{MissionID: mis.ID, Seq: seq, InjectID: pick.ID, TechniqueID: pick.TechniqueID,
-			TargetHost: mis.TargetHost, Rationale: truncate(d.Rationale, 500)}
+			TargetHost: chosenHost, Rationale: truncate(d.Rationale, 500)}
 		if err := m.st.InsertIntent(ctx, in); err != nil {
 			m.removePending(mis.ID, ch)
 			u.Rejected++
@@ -363,6 +488,9 @@ func (m *Manager) loop(ctx context.Context, mis *storage.Mission, b Budget) {
 			m.recordStop(ctx, mis, seq, rec.Why)
 			finish(StatusExhausted, "SOC execution limit: "+truncate(rec.Why, 160))
 			return
+		}
+		if rec.Host == "" {
+			rec.Host = chosenHost
 		}
 		u.Steps++
 		seq++
@@ -408,13 +536,22 @@ func (m *Manager) recordStop(ctx context.Context, mis *storage.Mission, seq int,
 }
 
 // runStep submits one campaign and waits for its end. Called by a worker.
-func (m *Manager) runStep(ctx context.Context, mis *storage.Mission, actor orchestrator.Actor, seq int, c Candidate, why string, intentID uuid.UUID) StepRecord {
-	rec := StepRecord{Seq: seq, InjectID: c.ID, Technique: c.TechniqueID, Outcome: "error"}
+func (m *Manager) runStep(ctx context.Context, mis *storage.Mission, actor orchestrator.Actor, seq int, c Candidate, targetHost, why string, intentID uuid.UUID) StepRecord {
+	if targetHost == "" {
+		targetHost = mis.TargetHost
+	}
+	rec := StepRecord{Seq: seq, InjectID: c.ID, Technique: c.TechniqueID, Outcome: "error", Host: targetHost}
+	action := ActionRun
+	if ext, ok := m.cat.(AgentCatalog); ok {
+		if sp, err := ext.Get(c.ID); err == nil && sp.Source == catalog.SourceAgent && sp.MissionID == mis.ID.String() {
+			action = StepActionCreateInject
+		}
+	}
 	inj := c.ID
-	step := &storage.MissionStep{MissionID: mis.ID, Seq: seq, Action: ActionRun, InjectID: &inj, Rationale: truncate(why, 500)}
+	step := &storage.MissionStep{MissionID: mis.ID, Seq: seq, Action: action, InjectID: &inj, Rationale: truncate(why, 500)}
 	bg := context.WithoutCancel(ctx)
 
-	res, err := m.run.Submit(ctx, orchestrator.SubmitRequest{InjectID: c.ID, TargetHost: mis.TargetHost, Mode: mis.Mode,
+	res, err := m.run.Submit(ctx, orchestrator.SubmitRequest{InjectID: c.ID, TargetHost: targetHost, Mode: mis.Mode,
 		DryRun: mis.DryRun, Actor: actor})
 	if err != nil {
 		if errors.Is(err, governor.ErrRateLimited) || errors.Is(err, governor.ErrOutsideWindow) {

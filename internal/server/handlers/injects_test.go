@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/soow-sigma/cyclops/internal/catalog"
 	"github.com/soow-sigma/cyclops/internal/openaev"
 	"github.com/soow-sigma/cyclops/internal/storage"
 )
@@ -175,4 +176,30 @@ func TestContractsList(t *testing.T) {
 	r.ct.err = errors.New("down")
 	want(t, r.do("op", "GET", "/api/v1/catalog/contracts", ""), 500)
 	want(t, r.do("", "GET", "/api/v1/catalog/contracts", ""), 401)
+}
+
+func TestAgentInjectRevokeAndDelete(t *testing.T) {
+	r := newRig(t)
+	spec := catalog.InjectSpec{ID: "gen-test", TechniqueID: "T1059.001", TechniqueName: "Command",
+		Tactic: "execution", Description: "test", BlastRadius: "low", CostEstimate: "low",
+		DetectionWindowSeconds: 10, ExpectedEventIDs: []string{"execve"}, Platform: "linux",
+		InjectorContractID: "a0000000-0000-4000-8000-000000000012", Interpreter: "bash",
+		Command: "echo hi", TimeoutSeconds: 10}
+	if _, err := r.cat.AddAgent(spec, "agent:m-1", "m-1", true); err != nil {
+		t.Fatal(err)
+	}
+	// It is visible with agent fields and never approvable by a human.
+	want(t, r.do("rev", "POST", "/api/v1/catalog/gen-test/approve", ""), 409)
+	rec := r.do("rev", "POST", "/api/v1/catalog/gen-test/revoke", "")
+	want(t, rec, 200)
+	d := decode(t, rec)
+	if d["approved"] != false || d["revoked"] != true || d["source"] != "agent" || d["mission_id"] != "m-1" {
+		t.Errorf("revoked = %v", d)
+	}
+	// Reviewer cannot delete; admin can.
+	want(t, r.do("rev", "DELETE", "/api/v1/catalog/gen-test", ""), 403)
+	want(t, r.do("adm", "DELETE", "/api/v1/catalog/gen-test", ""), 204)
+	if _, err := r.cat.Get("gen-test"); err == nil {
+		t.Error("agent inject still in catalog")
+	}
 }

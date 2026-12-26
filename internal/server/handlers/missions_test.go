@@ -31,7 +31,7 @@ func (f *fakeMissions) Start(_ context.Context, r agent.StartRequest) (*storage.
 	if f.startErr != nil {
 		return nil, f.startErr
 	}
-	m := &storage.Mission{ID: uuid.New(), Goal: r.Goal, TargetHost: r.TargetHost, Mode: r.Mode, Status: "running", InitiatedBy: r.Actor.Username, CreatedAt: time.Now()}
+	m := &storage.Mission{ID: uuid.New(), Goal: r.Goal, TargetHost: r.TargetHost, Mode: r.Mode, DryRun: r.DryRun, Autonomous: r.Autonomous, Status: "running", InitiatedBy: r.Actor.Username, CreatedAt: time.Now()}
 	f.m[m.ID] = m
 	return m, nil
 }
@@ -197,4 +197,20 @@ func TestMissionGraphLinksStepVerdictGapAndSigmaWithSanitisedEvidence(t *testing
 	want(t, r.do("", "GET", "/api/v1/missions/"+m.ID.String()+"/graph", ""), 401)
 	want(t, r.do("rev", "GET", "/api/v1/missions/"+uuid.NewString()+"/graph", ""), 404)
 	want(t, r.do("rev", "GET", "/api/v1/missions/x/graph", ""), 400)
+}
+
+func TestMissionsAutonomousGatedByConfig(t *testing.T) {
+	r := newRig(t)
+	body := `{"goal":"provar detecção","mode":"execute","autonomous":true,"budget":{"max_generated_injects":2}}`
+	rec := r.do("op", "POST", "/api/v1/missions", body)
+	want(t, rec, 400)
+	if len(r.miss.started) != 0 || !strings.Contains(rec.Body.String(), "autonomous mode is disabled") {
+		t.Fatalf("started=%+v body=%s", r.miss.started, rec.Body)
+	}
+	r.cfg.Autonomous.Enabled = true
+	rec = r.do("op", "POST", "/api/v1/missions", body)
+	want(t, rec, 201)
+	if len(r.miss.started) != 1 || !r.miss.started[0].Autonomous || r.miss.started[0].TargetHost != "" {
+		t.Fatalf("started = %+v", r.miss.started)
+	}
 }

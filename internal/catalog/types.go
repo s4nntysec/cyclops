@@ -21,6 +21,15 @@ type InjectSpec struct {
 	// inject (environment-specific; may be set in a local catalog override).
 	InjectorContractID string         `yaml:"injector_contract_id,omitempty"`
 	Metadata           map[string]any `yaml:"metadata,omitempty"`
+	// Agent-generated command injects (source=agent, autonomous missions only).
+	// The other catalog sources never carry free-form commands.
+	Interpreter    string `yaml:"-"`
+	Command        string `yaml:"-"`
+	CleanupCommand string `yaml:"-"`
+	TimeoutSeconds int    `yaml:"-"`
+	MissionID      string `yaml:"-"`
+	AutoApproved   bool   `yaml:"-"`
+	Revoked        bool   `yaml:"-"`
 	// Source/CreatedBy/ApprovedBy are runtime attributes, never read from YAML.
 	Source     string `yaml:"-"`
 	CreatedBy  string `yaml:"-"`

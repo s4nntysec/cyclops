@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/soow-sigma/cyclops/internal/catalog"
 	"github.com/soow-sigma/cyclops/internal/storage"
@@ -51,5 +52,38 @@ func TestRestoreCustomInjects(t *testing.T) {
 	}
 	if _, err := restoreCustomInjects(context.Background(), cat, fakeLister{err: errors.New("db")}); err == nil {
 		t.Error("error swallowed")
+	}
+}
+
+func TestRestoreAgentInjectsAreUnapprovedWithCommandFields(t *testing.T) {
+	cat, err := catalog.Load("../../catalog/injects.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	auto := "autonomous-mode"
+	n, err := restoreCustomInjects(context.Background(), cat, fakeLister{rows: []storage.CatalogInject{{
+		ID: "gen-one", Spec: map[string]any{
+			"ID": "gen-one", "TechniqueID": "T1059.001", "TechniqueName": "Command and Scripting",
+			"Tactic": "execution", "Description": "test", "BlastRadius": "low", "CostEstimate": "low",
+			"DetectionWindowSeconds": 10, "ExpectedEventIDs": []string{"execve"}, "Platform": "linux",
+			"InjectorContractID": "a0000000-0000-4000-8000-000000000012",
+		},
+		Source: catalog.SourceAgent, MissionID: "m-1", AutoApproved: true, RevokedAt: &now,
+		Interpreter: "bash", Command: "echo hi", CleanupCommand: "true", TimeoutSeconds: 10,
+		CreatedBy: "agent:m-1", ApprovedBy: &auto, Approved: true,
+	}}})
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	got, err := cat.Get("gen-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != catalog.SourceAgent || got.MissionID != "m-1" || got.Approved || !got.Revoked || !got.AutoApproved {
+		t.Errorf("restored = %+v", got)
+	}
+	if got.Command != "echo hi" || got.Interpreter != "bash" || got.TimeoutSeconds != 10 || got.CleanupCommand != "true" {
+		t.Errorf("command fields lost: %+v", got)
 	}
 }

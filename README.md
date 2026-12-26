@@ -12,6 +12,8 @@ simular → observar → medir → melhorar detecção
 
 O CyclOps **não** cria payloads, exploits ou comandos: o planner apenas escolhe entre injects já aprovados no catálogo. Escopo, aprovação humana, orçamento e *claim* atômico são aplicados em código, nunca apenas no prompt.
 
+> Modo autônomo com geração de injects/comandos pelo LLM e execução real via ThreatOps é apenas **planejado** por enquanto; o contrato-alvo está em [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md).
+
 ---
 
 ## Funcionalidades
@@ -161,13 +163,14 @@ Opções relevantes:
 - **Notificações:** `CYCLOPS_NOTIFY_WEBHOOK_URL` (HTTPS, tratado como segredo), `CYCLOPS_NOTIFY_FORMAT=slack|teams|generic`.
 - **Porta e sessão:** `CYCLOPS_SERVER_PORT`, `CYCLOPS_SERVER_SESSION_TTL_HOURS`, `CYCLOPS_COOKIE_SECURE=true` atrás de TLS.
 - **Rotação JWT:** `CYCLOPS_SERVER_JWT_SECRET_PREVIOUS` mantém sessões antigas válidas durante a transição.
+- **Correlação (ajuste fino/teste):** `CYCLOPS_INGESTION_GRACE_SECONDS` (padrão 30) e `CYCLOPS_MEASURE_MARGIN_SECONDS` (padrão: grace + 2 min) controlam quanto tempo o orquestrador espera após a janela e o recuo do modo `measure`.
 - **OpenAEV collector:** `CYCLOPS_OPENAEV_COLLECTOR_ID`, `CYCLOPS_OPENAEV_COLLECTOR_ANSWERS` (padrão `LOGGING`), `CYCLOPS_OPENAEV_TENANT_ID`.
 - **Marcador de implant:** `CYCLOPS_MARKER_REQUIRED_EVENT_IDS=1,4688` quando o FortiSIEM traz processo-pai.
 - **Caminhos:** `CYCLOPS_CATALOG_PATH`, `CYCLOPS_TEMPLATES_DIR`.
 
 Segredos podem vir de arquivo em vez do ambiente usando `<VAR>_FILE` (por exemplo, `CYCLOPS_LLM_API_KEY_FILE=/run/secrets/llm`). Arquivo ausente ou vazio impede o boot.
 
-> O `docker-compose.yml` deste repositório passa apenas as variáveis obrigatórias do serviço `cyclops`. Para habilitar LLM, notificações, governador ou outras opções via Compose, acrescente as variáveis ao bloco `environment` do serviço ou use um override do Compose.
+> O `docker-compose.yml` deste repositório passa as variáveis obrigatórias do serviço `cyclops` e as opcionais de LLM (`CYCLOPS_LLM_API_KEY`, `CYCLOPS_LLM_API_KEY_FILE`, `CYCLOPS_LLM_MODEL`, `CYCLOPS_LLM_BASE_URL`, `CYCLOPS_LLM_PROFILES`, `CYCLOPS_LLM_DAILY_TOKEN_QUOTA`), lidas do `.env`. Para notificações, governador ou outras opções via Compose, acrescente as variáveis ao bloco `environment` do serviço ou use um override do Compose.
 
 ### LLM OpenAI-compatible
 
@@ -184,7 +187,19 @@ CYCLOPS_LLM_MODEL=deepseek-v4.1-flash-free
 CYCLOPS_LLM_BASE_URL=https://opencode.ai/inference/openai/v1
 ```
 
+Para um servidor sem GPU, a opção mais simples é uma API OpenAI-compatible com camada gratuita, com a chave só no `.env`/secret do servidor. Exemplo testado com OpenRouter:
+
+```bash
+CYCLOPS_LLM_BASE_URL=https://openrouter.ai/api/v1
+CYCLOPS_LLM_MODEL=nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+CYCLOPS_LLM_API_KEY=sk-or-...
+```
+
+Groq, Cerebras e o endpoint compatível OpenAI do Gemini também funcionam trocando `base_url`, `model` e `api_key`. Camadas gratuitas têm cotas/rate limit e políticas de dados do provedor; para uso ilimitado e privado, hospede um servidor OpenAI-compatible (Ollama/vLLM) em rede interna.
+
 Ou uma cadeia de failover com `CYCLOPS_LLM_PROFILES` (array JSON) contendo `name`, `api_key` ou `api_key_file`, `model`, `base_url`, `timeout_seconds` e custos opcionais por milhão de tokens.
+
+Também é possível configurar (ou trocar em runtime, sem reiniciar) em **Configurações → Planejador LLM**, como administrador: URL base, modelo, API key e timeout ficam salvos em `llm_settings` e sobrescrevem a configuração de implantação; **Usar configuração de implantação** remove o override. A chave nunca é devolvida pela API. Qualquer endpoint OpenAI-compatible serve (por exemplo OpenRouter em `https://openrouter.ai/api/v1`, com um modelo `:free` ou pago); o botão **Testar conexão** envia uma chamada mínima antes de salvar.
 
 > **Limitação do gateway OpenCode:** segundo a documentação da OpenCode, modelos free-tier só são chamáveis de dentro do próprio OpenCode; clientes externos precisam de um modelo pago/Go e API key `oc_sk_...`. O CyclOps aceita qualquer endpoint OpenAI-compatible, então é possível apontar `base_url` para um proxy local ou gateway pago que sirva o modelo desejado. O uso real contra o gateway OpenCode não foi validado neste repositório.
 
@@ -224,6 +239,18 @@ make build
 Também é possível usar um arquivo YAML/JSON/TOML com `-config caminho.yaml` (ou `CYCLOPS_CONFIG`). Variáveis de ambiente têm precedência sobre o arquivo. Por padrão o binário procura `catalog/injects.yaml` e `templates/sigma/` relativos ao diretório atual.
 
 O binário não carrega `.env` automaticamente; o `.env` é usado pelo Docker Compose. Em execução local, exporte as variáveis pelo shell ou pelo gerenciador de segredos.
+
+### Ambiente simulado (lab)
+
+Para testar o fluxo completo sem OpenAEV/FortiSIEM reais, use o `simlab` (simulador local em memória das APIs OpenAEV e FortiSIEM, sem Docker):
+
+```bash
+./lab/up.sh            # sobe Postgres (banco cyclops_lab) + simlab + CyclOps em :8080
+python3 lab/demo.py    # roda uma missão real de 3 passos contra o simulador
+./lab/down.sh
+```
+
+Login padrão do lab: `admin` / `cyclops-lab-admin-2026`. O catálogo do lab é `lab/injects.yaml` (janelas curtas, 8s) e o perfil simulado cobre `detected`, `partial` e `miss`. Detalhes, portas, variáveis e endpoints de controle (`/__lab/state`, `/__lab/events`) em [`lab/README.md`](lab/README.md).
 
 ---
 
@@ -312,6 +339,8 @@ Cobertura de validação atual:
 
 - [`CYCLOPS_PLAN.md`](CYCLOPS_PLAN.md) — especificação e contrato original.
 - [`docs/FUSION_PLAN.md`](docs/FUSION_PLAN.md) — arquitetura da fusão ARTEx/OpenAEV e status das fases implementadas.
+- [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md) — plano do agente autônomo de purple team com execução real via ThreatOps (OpenAEV-compatible).
+- [`lab/README.md`](lab/README.md) — ambiente simulado (`simlab`) e opções de labs públicos/reais.
 - [`.env.example`](.env.example) — todas as variáveis de ambiente documentadas.
 
 Licença ainda não declarada neste repositório.

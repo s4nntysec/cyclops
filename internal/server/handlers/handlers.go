@@ -104,7 +104,12 @@ type Deps struct {
 	// LLMUsage and Lessons (optional) expose planner spend and learned facts.
 	LLMUsage LLMUsageReader
 	Lessons  LessonReader
-	Config   *config.Config
+	// LLMSettings (optional) persists the runtime LLM planner configuration;
+	// the /settings/llm routes mount only when it and PlannerSwap are set.
+	LLMSettings LLMSettingsStore
+	// PlannerSwap (optional) hot-swaps the mission planner (*agent.SwapPlanner).
+	PlannerSwap PlannerSwapper
+	Config      *config.Config
 	// Stream serves the SSE feed of a campaign ({id} URL param); pass the server's Broker.
 	Stream http.Handler
 	// Health maps a dependency name (database, openaev, siem) to its probe.

@@ -205,13 +205,14 @@ type fakeOpenAEV struct {
 type fireCall struct {
 	inject, host string
 	dry          bool
+	content      *openaev.InjectContent
 }
 
 func (f *fakeOpenAEV) ListInjects(context.Context) ([]map[string]any, error) { return nil, nil }
-func (f *fakeOpenAEV) FireInject(_ context.Context, inj, host string, _ *string, _ string, dry bool) (*openaev.InjectResult, error) {
+func (f *fakeOpenAEV) FireInject(_ context.Context, inj, host string, _ *string, _ string, dry bool, content *openaev.InjectContent) (*openaev.InjectResult, error) {
 	f.log.add(fmt.Sprintf("fire(dry=%v)", dry))
 	f.mu.Lock()
-	f.fires = append(f.fires, fireCall{inj, host, dry})
+	f.fires = append(f.fires, fireCall{inj, host, dry, content})
 	f.mu.Unlock()
 	if f.fireHook != nil {
 		f.fireHook()
@@ -220,6 +221,10 @@ func (f *fakeOpenAEV) FireInject(_ context.Context, inj, host string, _ *string,
 		return nil, f.fireErr
 	}
 	return &openaev.InjectResult{Status: openaev.StatusQueued, DryRun: dry, Raw: f.fireRaw}, nil
+}
+func (f *fakeOpenAEV) CancelAtomic(context.Context, string) error {
+	f.log.add("cancel")
+	return nil
 }
 func (f *fakeOpenAEV) GetCampaignStatus(context.Context, string) (*openaev.InjectResult, error) {
 	return nil, nil
@@ -492,8 +497,8 @@ func TestExecuteHappyPathOrderAndEvents(t *testing.T) {
 	if got := r.log.snapshot(); !eqs(got, want) {
 		t.Errorf("call order:\n got  %v\n want %v", got, want)
 	}
-	if len(r.sleeps) != 1 || r.sleeps[0] != 330*time.Second {
-		t.Errorf("sleeps = %v, want one wait of window+grace = 330s", r.sleeps)
+	if len(r.sleeps) != 1 || r.sleeps[0] != 330*time.Second+windowCloseSlack {
+		t.Errorf("sleeps = %v, want one wait of window+grace+slack = 331s", r.sleeps)
 	}
 	wantEv := []string{"status:running", "status:completed", "gap", "gap", "sigma:draft", "done"}
 	if got := r.pub.list(); !eqs(got, wantEv) {

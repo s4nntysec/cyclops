@@ -149,6 +149,7 @@ type Mission struct {
 	TargetHost  string
 	Mode        string // measure|execute
 	DryRun      bool
+	Autonomous  bool
 	Planner     string
 	Status      string // running|completed|exhausted|aborted|error
 	StopReason  *string
@@ -164,7 +165,7 @@ type MissionStep struct {
 	ID         uuid.UUID
 	MissionID  uuid.UUID
 	Seq        int
-	Action     string // run|stop
+	Action     string // run|stop|create_inject
 	InjectID   *string
 	Rationale  string
 	CampaignID *uuid.UUID
@@ -174,12 +175,20 @@ type MissionStep struct {
 
 // CatalogInject is a user-created inject definition persisted as JSON.
 type CatalogInject struct {
-	ID         string
-	Spec       map[string]any
-	CreatedBy  string
-	ApprovedBy *string
-	Approved   bool
-	CreatedAt  time.Time
+	ID             string
+	Spec           map[string]any
+	Source         string // custom|agent
+	MissionID      string
+	AutoApproved   bool
+	RevokedAt      *time.Time
+	Interpreter    string
+	Command        string
+	CleanupCommand string
+	TimeoutSeconds int
+	CreatedBy      string
+	ApprovedBy     *string
+	Approved       bool
+	CreatedAt      time.Time
 }
 
 // Asset is a host the coverage frontier tracks (mirrors the canary scope and,
@@ -277,6 +286,19 @@ type LLMUsageSummary struct {
 	TokensIn  int
 	TokensOut int
 	CostUSD   float64
+}
+
+// LLMSettings is the runtime LLM planner configuration managed by admins from
+// the settings page. When present it replaces the deployment profiles; a nil
+// row means "use the deployment configuration". APIKey is a secret and is
+// never returned by the API.
+type LLMSettings struct {
+	BaseURL        string
+	APIKey         string
+	Model          string
+	TimeoutSeconds int
+	UpdatedAt      time.Time
+	UpdatedBy      string
 }
 
 // Lesson is an auditable, deterministic fact learned from a finished mission.

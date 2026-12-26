@@ -1,25 +1,42 @@
 'use client'
+import { Cell, Pie, PieChart } from 'recharts'
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
+import { Progress } from '@/components/ui/progress'
+import { cn } from '@/lib/utils'
 import { useT } from './providers'
 import type { GapType } from '@/lib/types'
 
-export const GAP_COLORS: Record<GapType, string> = {
-  telemetry_gap: 'hsl(0 78% 62%)', rule_gap: 'hsl(25 95% 58%)', rule_silent: 'hsl(48 95% 58%)', tuning_gap: 'hsl(203 100% 60%)',
-}
 const ORDER: GapType[] = ['telemetry_gap', 'rule_gap', 'rule_silent', 'tuning_gap']
+const KEY: Record<GapType, string> = { telemetry_gap: 'telemetry', rule_gap: 'rule', rule_silent: 'silent', tuning_gap: 'tuning' }
+const COLOR: Record<GapType, string> = {
+  telemetry_gap: 'hsl(var(--chart-5))',
+  rule_gap: 'hsl(var(--chart-3))',
+  rule_silent: 'hsl(var(--chart-4))',
+  tuning_gap: 'hsl(var(--chart-1))',
+}
+const BAR: Record<GapType, string> = {
+  telemetry_gap: '[&>div]:bg-rose-500',
+  rule_gap: '[&>div]:bg-orange-500',
+  rule_silent: '[&>div]:bg-amber-500',
+  tuning_gap: '[&>div]:bg-sky-500',
+}
 
-// Bar breakdown (accessible, no chart lib). Counts are open (unresolved) gaps.
+// Bar breakdown using shadcn Progress. Counts are open (unresolved) gaps.
 export function GapBreakdown({ counts }: { counts: Partial<Record<GapType, number>> }) {
   const t = useT()
   const total = ORDER.reduce((n, k) => n + (counts[k] ?? 0), 0)
   if (total === 0) return <p className="text-sm text-muted-foreground">{t('common.noData')}</p>
   return (
-    <ul className="space-y-2">
+    <ul className="space-y-3">
       {ORDER.map((k) => {
         const n = counts[k] ?? 0
         return (
-          <li key={k} className="text-sm">
-            <div className="mb-0.5 flex justify-between"><span>{t(`gap.${k}`)}</span><span className="tabular-nums">{n}</span></div>
-            <div className="h-2 rounded bg-muted"><div className="h-2 rounded" style={{ width: `${(n / total) * 100}%`, background: GAP_COLORS[k] }} /></div>
+          <li key={k} className="space-y-1.5 text-sm">
+            <div className="flex justify-between text-xs">
+              <span className="text-muted-foreground">{t(`gap.${k}`)}</span>
+              <span className="font-medium tabular-nums">{n}</span>
+            </div>
+            <Progress value={(n / total) * 100} className={cn('h-2 bg-muted', BAR[k])} />
           </li>
         )
       })}
@@ -28,20 +45,27 @@ export function GapBreakdown({ counts }: { counts: Partial<Record<GapType, numbe
 }
 
 export function GapDonut({ counts }: { counts: Partial<Record<GapType, number>> }) {
+  const t = useT()
   const total = ORDER.reduce((n, k) => n + (counts[k] ?? 0), 0)
-  const r = 40, c = 2 * Math.PI * r
-  let off = 0
+  const data = ORDER.map((k) => ({ key: KEY[k], value: counts[k] ?? 0 })).filter((d) => d.value > 0)
+  const config: ChartConfig = Object.fromEntries(
+    ORDER.map((k) => [KEY[k], { label: t(`gap.${k}`), color: COLOR[k] }])
+  )
   return (
-    <svg viewBox="0 0 110 110" className="h-32 w-32" role="img" aria-label={`${total} open gaps`}>
-      <circle cx="55" cy="55" r={r} fill="none" stroke="hsl(var(--muted))" strokeWidth="14" />
-      {total > 0 && ORDER.map((k) => {
-        const len = ((counts[k] ?? 0) / total) * c
-        const el = <circle key={k} cx="55" cy="55" r={r} fill="none" stroke={GAP_COLORS[k]} strokeWidth="14"
-          strokeDasharray={`${len} ${c - len}`} strokeDashoffset={-off} transform="rotate(-90 55 55)" />
-        off += len
-        return len > 0 ? el : null
-      })}
-      <text x="55" y="60" textAnchor="middle" className="fill-foreground text-lg font-semibold">{total}</text>
-    </svg>
+    <div className="relative h-32 w-32 shrink-0">
+      <ChartContainer config={config} className="h-full w-full aspect-auto">
+        <PieChart>
+          <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel nameKey="key" />} />
+          {data.length > 0 && (
+            <Pie data={data} dataKey="value" nameKey="key" innerRadius={38} outerRadius={56} strokeWidth={2} paddingAngle={2}>
+              {data.map((d) => <Cell key={d.key} fill={COLOR[ORDER.find((k) => KEY[k] === d.key)!]} />)}
+            </Pie>
+          )}
+        </PieChart>
+      </ChartContainer>
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-lg font-semibold tabular-nums">
+        {total}
+      </div>
+    </div>
   )
 }

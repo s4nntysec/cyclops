@@ -3,23 +3,23 @@
 @tailwind utilities;
 
 /* SOOW SIGMA identity: pure black canvas, electric cobalt blue, white.
-   One blue, no purple, no cyan — the brand reads as flat colour blocks. */
+   One blue, no purple, no cyan — flat colour blocks on login, colours only in app. */
 @layer base {
   :root {
-    --background: 222 24% 4%;
-    --foreground: 0 0% 98%;
-    --card: 221 22% 7%;
-    --card-foreground: 0 0% 98%;
-    --popover: 221 22% 7%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 218 100% 52%;          /* electric cobalt  #0a5cff */
+    --background: 0 0% 100%;
+    --foreground: 222 24% 4%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 24% 4%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 24% 4%;
+    --primary: 218 100% 52%;
     --primary-foreground: 0 0% 100%;
     --secondary: 220 16% 12%;
-    --secondary-foreground: 0 0% 96%;
+    --secondary-foreground: 0 0% 98%;
     --muted: 220 14% 13%;
     --muted-foreground: 219 14% 64%;
-    --accent: 212 100% 62%;           /* lighter brand blue #3d8bff */
-    --accent-foreground: 0 0% 100%;
+    --accent: 218 82% 16%;
+    --accent-foreground: 0 0% 98%;
     --destructive: 0 78% 58%;
     --destructive-foreground: 0 0% 100%;
     --success: 152 60% 46%;
@@ -29,44 +29,92 @@
     --ring: 214 100% 60%;
     --radius: 0.5rem;
 
-    /* Brand blue ramp, for geometric marks and gradients. */
     --brand: 218 100% 52%;
     --brand-bright: 211 100% 60%;
     --brand-deep: 224 90% 40%;
+
+    --chart-1: 218 100% 52%;
+    --chart-2: 211 100% 62%;
+    --chart-3: 224 84% 36%;
+    --chart-4: 214 100% 76%;
+    --chart-5: 217 22% 52%;
+
+    --sidebar-background: 222 24% 4%;
+    --sidebar-foreground: 0 0% 98%;
+    --sidebar-primary: 218 100% 52%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 218 82% 16%;
+    --sidebar-accent-foreground: 0 0% 98%;
+    --sidebar-border: 220 14% 15%;
+    --sidebar-ring: 214 100% 60%;
   }
-  * { @apply border-border; }
-  html { color-scheme: dark; }
+
+  .dark {
+    --background: 222 24% 4%;
+    --foreground: 0 0% 98%;
+    --card: 221 22% 7%;
+    --card-foreground: 0 0% 98%;
+    --popover: 221 22% 7%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 218 100% 52%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 16% 12%;
+    --secondary-foreground: 0 0% 96%;
+    --muted: 220 14% 13%;
+    --muted-foreground: 219 14% 64%;
+    --accent: 218 82% 16%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 0 78% 58%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 152 60% 46%;
+    --warning: 38 95% 55%;
+    --border: 220 14% 15%;
+    --input: 220 14% 18%;
+    --ring: 214 100% 60%;
+
+    --brand: 218 100% 52%;
+    --brand-bright: 211 100% 60%;
+    --brand-deep: 224 90% 40%;
+
+    --chart-1: 218 100% 52%;
+    --chart-2: 211 100% 62%;
+    --chart-3: 224 84% 36%;
+    --chart-4: 214 100% 76%;
+    --chart-5: 217 22% 52%;
+
+    --sidebar-background: 222 24% 4%;
+    --sidebar-foreground: 0 0% 98%;
+    --sidebar-primary: 218 100% 52%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 218 82% 16%;
+    --sidebar-accent-foreground: 0 0% 98%;
+    --sidebar-border: 220 14% 15%;
+    --sidebar-ring: 214 100% 60%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    /* A single restrained blue wash — brand accent, not a glow bath. */
-    background-image: radial-gradient(48rem 26rem at 100% -8%, hsl(var(--brand) / 0.10), transparent 62%);
-    background-attachment: fixed;
   }
-  h1, h2, h3, .font-display { letter-spacing: -0.02em; }
-  a { @apply text-accent hover:underline underline-offset-4; }
-  select, textarea {
-    @apply rounded-md border border-input bg-transparent px-3 py-1.5 text-sm shadow-sm transition-colors;
-    @apply focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring;
+
+  ::selection {
+    background: hsl(var(--primary) / 0.35);
   }
-  select { @apply h-9; }
-  select option { @apply bg-card text-foreground; }
-
-  /* Visible keyboard focus everywhere, without disturbing mouse users. */
-  :focus-visible { @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background; }
-  ::selection { background: hsl(var(--primary) / 0.35); }
-
-  /* Thin, theme-matched scrollbars. */
-  * { scrollbar-width: thin; scrollbar-color: hsl(var(--border)) transparent; }
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { @apply rounded-full; background: hsl(var(--border)); }
-  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.5); }
-  ::-webkit-scrollbar-track { background: transparent; }
 }
 
-@layer utilities {
-  /* Respect users who prefer reduced motion. */
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

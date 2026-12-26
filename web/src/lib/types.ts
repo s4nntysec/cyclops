@@ -51,7 +51,9 @@ export interface Inject {
   id: string; technique_id: string; technique_name: string; tactic: string; description: string
   data_sources: string[]; expected_event_ids: string[]; detection_window_seconds: number
   blast_radius: 'low' | 'medium' | 'high'; approved: boolean; cost_estimate: string
-  source?: 'file' | 'custom'; created_by?: string; approved_by?: string; executable?: boolean; platform?: string
+  source?: 'file' | 'custom' | 'agent'; created_by?: string; approved_by?: string; executable?: boolean; platform?: string
+  mission_id?: string; auto_approved?: boolean; revoked?: boolean; interpreter?: string; command?: string
+  cleanup_command?: string; timeout_seconds?: number
 }
 export interface Contract { id: string; label: string; platforms: string[] | null; injector_type: string; executable: boolean }
 export interface Summary {
@@ -82,10 +84,36 @@ export interface CoverageGap {
 export interface Scope { canary_hosts: string[]; canary_users: string[] }
 export interface Settings {
   scope: { canary_hosts: string[]; canary_users: string[]; max_events_per_campaign: number }
-  openaev: { base_url: string; timeout_seconds: number; max_retries: number; api_key_configured: boolean }
+  openaev: { base_url: string; timeout_seconds: number; max_retries: number; api_key_configured: boolean; command_contract_configured?: boolean }
+  autonomous?: {
+    enabled: boolean; auto_approve: boolean; max_generated_injects: number
+    max_script_bytes: number; max_timeout_seconds: number; command_contract_configured: boolean
+  }
   siem: { base_url: string; username: string; timeout_seconds: number; rate_limit_rps: number; password_configured: boolean }
   server: { port: number; session_ttl_hours: number }
+  llm?: { planner: string; source: string }
   read_only: boolean
+}
+
+export interface LLMSettings {
+  base_url?: string
+  model?: string
+  timeout_seconds: number
+  api_key_configured: boolean
+  source: 'database' | 'deployment' | 'none'
+  planner: string
+  updated_at?: string
+  updated_by?: string
+}
+
+export interface LLMTestResult {
+  ok: boolean
+  model: string
+  latency_ms: number
+  http_status: number
+  tokens_in: number
+  tokens_out: number
+  error?: string
 }
 export type Health = Record<string, { ok: boolean; error?: string }>
 
@@ -97,16 +125,17 @@ export type SSEEvent =
 
 export interface MissionBudget {
   max_steps: number; max_duration_seconds: number; max_planner_calls: number
-  max_repeats_per_inject: number; max_consecutive_failures: number; max_blast_radius: 'low' | 'medium'; max_tokens: number
+  max_repeats_per_inject: number; max_consecutive_failures: number; max_blast_radius: 'low' | 'medium' | 'high'; max_tokens: number
+  max_generated_injects?: number
 }
 export interface Mission {
-  id: string; goal: string; target_host: string; mode: 'execute' | 'measure'; dry_run: boolean; planner: string
+  id: string; goal: string; target_host: string; mode: 'execute' | 'measure'; dry_run: boolean; autonomous?: boolean; planner: string
   status: 'running' | 'completed' | 'exhausted' | 'aborted' | 'error'; stop_reason: string | null
   budget: Partial<MissionBudget>; usage: Record<string, number> & { summary?: string }; initiated_by: string; created_at: string; updated_at: string
 }
 export interface MissionStep {
-  seq: number; action: 'run' | 'stop'; inject_id: string | null; rationale: string
-  campaign_id: string | null; outcome: string | null; created_at: string
+  seq: number; action: 'run' | 'stop' | 'create_inject'; inject_id: string | null; rationale: string
+  campaign_id: string | null; outcome: string | null; created_at: string; inject?: Inject
 }
 
 export interface GraphNode { id: string; type: 'mission' | 'step' | 'verdict' | 'gap' | 'sigma'; label: string; status?: string; data?: Record<string, unknown> }

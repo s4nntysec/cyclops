@@ -1,5 +1,9 @@
 'use client'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Maximize2, Minus, Plus } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import type { GraphNode, MissionGraph } from '@/lib/types'
 
 // Left-to-right exploration flow: mission -> inject run -> SIEM verdict -> gap -> Sigma draft.
@@ -57,11 +61,11 @@ function Evidence({ n }: { n: GraphNode }) {
   } else rows.push(['Status', n.status ?? '—'])
   const events = Array.isArray(d.events) ? (d.events as Record<string, string | boolean>[]) : []
   return (
-    <div className="space-y-2 text-sm">
+    <div className="space-y-3 text-sm">
       <div className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: FILL[n.status ?? ''] ?? TYPE_COLOR[n.type] }} />
+        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: FILL[n.status ?? ''] ?? TYPE_COLOR[n.type] }} />
         <span className="font-medium">{n.label}</span>
-        <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">{COL_LABEL[n.type]}</span>
+        <Badge variant="secondary" className="ml-auto font-normal">{COL_LABEL[n.type]}</Badge>
       </div>
       <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">{rows.map(([k, v]) => (<div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="break-words">{v}</dd></div>))}</dl>
       {n.type === 'verdict' && events.length > 0 && (
@@ -229,10 +233,10 @@ export function MissionGraphView({ graph }: { graph: MissionGraph }) {
         </svg>
 
         {/* controls */}
-        <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-border bg-card/85 text-sm backdrop-blur">
-          <button onClick={() => zoom(1.25)} className="h-8 w-8 border-b border-border hover:bg-muted" aria-label="Zoom in">＋</button>
-          <button onClick={() => zoom(0.8)} className="h-8 w-8 border-b border-border hover:bg-muted" aria-label="Zoom out">－</button>
-          <button onClick={fit} className="flex h-8 w-8 items-center justify-center hover:bg-muted" aria-label="Fit to view">⤢</button>
+        <div className="absolute bottom-3 left-3 z-10 flex flex-col gap-1">
+          <Button variant="outline" size="icon" className="h-8 w-8 bg-card/90 backdrop-blur" onClick={() => zoom(1.25)} aria-label="Zoom in"><Plus className="h-4 w-4" /></Button>
+          <Button variant="outline" size="icon" className="h-8 w-8 bg-card/90 backdrop-blur" onClick={() => zoom(0.8)} aria-label="Zoom out"><Minus className="h-4 w-4" /></Button>
+          <Button variant="outline" size="icon" className="h-8 w-8 bg-card/90 backdrop-blur" onClick={fit} aria-label="Fit to view"><Maximize2 className="h-4 w-4" /></Button>
         </div>
 
         {/* minimap */}
@@ -249,7 +253,9 @@ export function MissionGraphView({ graph }: { graph: MissionGraph }) {
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card/60 p-3">{node ? <Evidence n={node} /> : null}</div>
+      <Card className="h-fit">
+        <CardContent className="p-4">{node ? <Evidence n={node} /> : null}</CardContent>
+      </Card>
     </div>
   )
 }

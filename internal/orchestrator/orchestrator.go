@@ -77,6 +77,11 @@ const (
 	defaultGrace    = 30 * time.Second
 	defaultMargin   = 2 * time.Minute
 	defaultMaxConc  = 4
+	// windowCloseSlack is waited past T0+window+grace so the correlator's own
+	// clock check never lands a few microseconds before the deadline (wall clock
+	// drift vs. monotonic timers made partial/miss verdicts intermittently
+	// inconclusive right at the boundary).
+	windowCloseSlack = time.Second
 )
 
 // Sentinel errors.
@@ -336,6 +341,10 @@ func (o *Orchestrator) Submit(ctx context.Context, req SubmitRequest) (*SubmitRe
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	needs, why := o.d.Gate.NeedsApproval(*spec, req.Mode, req.DryRun)
+	auto := autonomousInject(spec)
+	if auto {
+		needs, why = false, "autonomous auto-approval on canary"
+	}
 	if !req.DryRun && req.Mode == ModeExecute {
 		if busy, err := o.hostRunning(ctx, req.TargetHost); err != nil {
 			return nil, fmt.Errorf("%s: %w", op, err)
@@ -384,7 +393,8 @@ func (o *Orchestrator) Submit(ctx context.Context, req SubmitRequest) (*SubmitRe
 		return nil, fmt.Errorf("%s: store: %w", op, err)
 	}
 	o.audit(ctx, c.ID, "campaign_created", req.Actor.Username, map[string]any{
-		"inject_id": spec.ID, "target_host": c.TargetHost, "mode": c.Mode, "dry_run": req.DryRun, "needs_approval": needs})
+		"inject_id": spec.ID, "target_host": c.TargetHost, "mode": c.Mode, "dry_run": req.DryRun, "needs_approval": needs,
+		"auto_approved": auto, "auto_approval_reason": why})
 	if req.QueueItemID != nil {
 		if err := o.d.Store.UpdatePlanItemStatus(ctx, *req.QueueItemID, "consumed"); err != nil && !errors.Is(err, storage.ErrNotPending) {
 			slog.WarnContext(ctx, "orchestrator: could not mark plan item consumed", "item", req.QueueItemID, "err", err)
@@ -450,6 +460,9 @@ func (o *Orchestrator) Abort(ctx context.Context, id uuid.UUID, actor Actor) err
 				o.mu.Unlock()
 			}
 			o.audit(ctx, id, "campaign_aborted", actor.Username, map[string]any{"from": from})
+			if from == StatusRunning {
+				o.cancelAtomicBestEffort(id, "campaign aborted")
+			}
 			o.publishTerminal(id, map[string]any{"status": StatusAborted})
 			return nil
 		}
@@ -531,7 +544,14 @@ func (o *Orchestrator) Run(ctx context.Context, id uuid.UUID) (err error) {
 	}
 	dryRun, _ := c.Metadata["dry_run"].(bool)
 	var authorizedBy *string
-	if needs, _ := o.d.Gate.NeedsApproval(*spec, c.Mode, dryRun); needs {
+	auto := autonomousInject(spec)
+	if auto {
+		// Autonomous command injects are auto-approved only inside the canary
+		// allow-list (already revalidated by checkInjectAndScope above) and only
+		// while the mission holds their approval (revoked on abort/finish).
+		approver := catalog.AgentInterpreterAutoApproved
+		authorizedBy = &approver
+	} else if needs, _ := o.d.Gate.NeedsApproval(*spec, c.Mode, dryRun); needs {
 		if aerr := o.d.Gate.Authorize(ctx, approval.EntityCampaign, id); aerr != nil {
 			return fmt.Errorf("%s: %w", op, aerr) // campaign stays planned
 		}
@@ -592,7 +612,13 @@ func (o *Orchestrator) Run(ctx context.Context, id uuid.UUID) (err error) {
 		o.mu.Unlock()
 	}()
 
-	o.audit(runCtx, id, "campaign_started", auditActor, map[string]any{"t0": t0.Format(time.RFC3339), "mode": c.Mode, "dry_run": dryRun})
+	startData := map[string]any{"t0": t0.Format(time.RFC3339), "mode": c.Mode, "dry_run": dryRun}
+	if auto {
+		startData["auto_approved"] = true
+		startData["auto_approver"] = catalog.AgentInterpreterAutoApproved
+		startData["mission_id"] = spec.MissionID
+	}
+	o.audit(runCtx, id, "campaign_started", auditActor, startData)
 	o.publish(id, "status", map[string]any{"status": StatusRunning, "t0": t0.Format(time.RFC3339)})
 
 	// From here on every path must end in a terminal status.
@@ -655,9 +681,10 @@ type outcome struct {
 // execute performs the simulation and measurement; it returns the terminal
 // outcome to store, or an error (the caller then marks the campaign).
 func (o *Orchestrator) execute(ctx context.Context, c *storage.Campaign, spec *catalog.InjectSpec, dryRun bool, t0 time.Time) (*outcome, error) {
+	content := injectContent(spec)
 	if dryRun {
 		// Validates scope again inside the client and sends nothing.
-		if _, err := o.d.OpenAEV.FireInject(ctx, spec.ID, c.TargetHost, c.TargetUser, c.ID.String(), true); err != nil {
+		if _, err := o.d.OpenAEV.FireInject(ctx, spec.ID, c.TargetHost, c.TargetUser, c.ID.String(), true, content); err != nil {
 			return nil, fmt.Errorf("dry run: %w", err)
 		}
 		return &outcome{status: StatusCompleted}, nil
@@ -666,7 +693,7 @@ func (o *Orchestrator) execute(ctx context.Context, c *storage.Campaign, spec *c
 	executionFailed := false
 	marker, atomicID := "", ""
 	if c.Mode == ModeExecute {
-		fired, err := o.d.OpenAEV.FireInject(ctx, spec.ID, c.TargetHost, c.TargetUser, c.ID.String(), false)
+		fired, err := o.d.OpenAEV.FireInject(ctx, spec.ID, c.TargetHost, c.TargetUser, c.ID.String(), false, content)
 		if err != nil {
 			return nil, fmt.Errorf("fire inject (not retried; it may or may not have started): %w", err)
 		}
@@ -681,8 +708,9 @@ func (o *Orchestrator) execute(ctx context.Context, c *storage.Campaign, spec *c
 			executionFailed = true
 		}
 		if !executionFailed {
-			// The detection window must close (plus ingestion grace) before absence means anything.
-			if err := o.sleepUntil(ctx, t0.Add(time.Duration(spec.DetectionWindowSeconds)*time.Second).Add(o.opt.IngestionGrace)); err != nil {
+			// The detection window must close (plus ingestion grace and a small
+			// slack) before absence means anything.
+			if err := o.sleepUntil(ctx, t0.Add(time.Duration(spec.DetectionWindowSeconds)*time.Second).Add(o.opt.IngestionGrace).Add(windowCloseSlack)); err != nil {
 				return nil, fmt.Errorf("wait for detection window: %w", err)
 			}
 		}
@@ -783,6 +811,30 @@ func (o *Orchestrator) analyze(ctx context.Context, c *storage.Campaign, spec *c
 
 // ---- helpers ----
 
+// autonomousInject reports whether spec is an agent-generated command inject
+// whose autonomous approval is still active. The canary allow-list is enforced
+// separately by checkInjectAndScope in Submit and again in Run.
+func autonomousInject(spec *catalog.InjectSpec) bool {
+	if spec == nil || spec.Source != catalog.SourceAgent || !spec.Approved || spec.Revoked || spec.MissionID == "" {
+		return false
+	}
+	if spec.ApprovedBy != catalog.AgentInterpreterAutoApproved {
+		return false
+	}
+	cmd := strings.TrimSpace(spec.Command)
+	return cmd != "" && strings.TrimSpace(spec.Interpreter) != "" && spec.TimeoutSeconds > 0
+}
+
+// injectContent builds the OpenAEV inject_content payload for agent-generated
+// command injects; every other inject keeps the fixed contract payload (nil).
+func injectContent(spec *catalog.InjectSpec) *openaev.InjectContent {
+	if !autonomousInject(spec) {
+		return nil
+	}
+	return &openaev.InjectContent{Interpreter: spec.Interpreter, Command: spec.Command,
+		TimeoutSeconds: spec.TimeoutSeconds, CleanupCommand: spec.CleanupCommand}
+}
+
 // checkInjectAndScope enforces catalog approval and the canary allow-list.
 func (o *Orchestrator) checkInjectAndScope(injectID, host string, user *string) (*catalog.InjectSpec, error) {
 	spec, err := o.d.Catalog.Get(injectID)
@@ -844,6 +896,23 @@ func (o *Orchestrator) acquireHost(ctx context.Context, h string) (release func(
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// cancelAtomicBestEffort asks OpenAEV/ThreatOps to cancel the atomic testing of
+// a campaign. Failure is logged and audited but never blocks the local abort.
+func (o *Orchestrator) cancelAtomicBestEffort(id uuid.UUID, reason string) {
+	cctx, cancel := o.cleanupCtx()
+	defer cancel()
+	err := o.d.OpenAEV.CancelAtomic(cctx, id.String())
+	if err == nil {
+		o.audit(cctx, id, "atomic_cancelled", auditActor, map[string]any{"reason": reason})
+		return
+	}
+	if errors.Is(err, openaev.ErrNotFound) {
+		return // nothing was fired by this process
+	}
+	slog.WarnContext(cctx, "orchestrator: cancel atomic testing failed", "campaign", id, "err", err)
+	o.audit(cctx, id, "atomic_cancel_failed", auditActor, map[string]any{"reason": reason, "error": errString(err)})
 }
 
 // abortPlanned moves a planned campaign to aborted; it reports whether it did.

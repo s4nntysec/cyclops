@@ -1,6 +1,7 @@
 'use client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { APIError } from '@/lib/api'
 import { translate, type Lang, type Params } from '@/lib/i18n'
 
@@ -33,7 +34,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const setLang = (l: Lang) => { setLangState(l); localStorage.setItem('cyclops_lang', l) }
   return (
     <LangCtx.Provider value={{ lang, setLang }}>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
     </LangCtx.Provider>
   )
 }

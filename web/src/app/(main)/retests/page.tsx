@@ -3,15 +3,35 @@ import Link from 'next/link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import type { RetestStatus } from '@/lib/types'
-import { Badge, Button, Card, ErrorBox, Loading, PageHeader, Stat, type Tone } from '@/components/ui'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { PageHeader } from '@/components/page-header'
+import { EmptyState, LoadingState } from '@/components/states'
+import { ErrorAlert } from '@/components/error-alert'
 import { useT } from '@/components/providers'
 import { useUser } from '@/lib/user'
+import type { Tone } from '@/lib/tones'
 
 const TONE: Record<RetestStatus, Tone> = {
-  fixed: 'green', still_gap: 'red', pending: 'blue', running: 'blue', inconclusive: 'yellow', cancelled: 'gray', error: 'red',
+  fixed: 'success', still_gap: 'destructive', pending: 'info', running: 'info', inconclusive: 'warning', cancelled: 'muted', error: 'destructive',
 }
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 const hours = (s: number | null) => (s == null ? '—' : `${(s / 3600).toFixed(1)} h`)
+
+function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-xs font-medium text-muted-foreground">{label}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="text-2xl font-semibold tabular-nums">{value}</div>
+      </CardContent>
+    </Card>
+  )
+}
 
 export default function Retests() {
   const t = useT()
@@ -19,15 +39,14 @@ export default function Retests() {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['retests'], queryFn: () => api.retests.list(), refetchInterval: 30_000 })
   const start = useMutation({ mutationFn: (id: string) => api.retests.start(id), onSuccess: () => qc.invalidateQueries({ queryKey: ['retests'] }) })
-  if (q.isLoading) return <Loading />
+  if (q.isLoading) return <LoadingState />
   const m = q.data?.metrics
   const items = q.data?.items ?? []
   const canAct = user?.role === 'operator' || user?.role === 'admin'
   return (
     <div className="space-y-4">
       <PageHeader title={t('nav.retests')} />
-      <ErrorBox error={q.error} />
-      <ErrorBox error={start.error} />
+      <ErrorAlert error={q.error ?? start.error} />
       {m && (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Stat label={t('retests.fixed')} value={m.fixed} />
@@ -37,39 +56,52 @@ export default function Retests() {
         </div>
       )}
       <Card>
-        {items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('retests.empty')}</p>
-        ) : (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs uppercase text-muted-foreground">
-              <tr><th className="py-1">{t('col.inject')}</th><th>{t('col.host')}</th><th>{t('col.status')}</th><th>{t('col.attempts')}</th><th>{t('col.dueFinished')}</th><th>{t('col.note')}</th><th /></tr>
-            </thead>
-            <tbody>
-              {items.map((r) => (
-                <tr key={r.id} className="border-t border-border align-top">
-                  <td className="py-1.5"><span className="font-mono">{r.inject_id}</span><div className="text-xs text-muted-foreground">{r.technique_id}</div></td>
-                  <td className="font-mono">{r.target_host}</td>
-                  <td><Badge tone={TONE[r.status]}>{r.status.replace('_', ' ')}</Badge></td>
-                  <td>{r.attempts}</td>
-                  <td className="text-xs">{r.status === 'pending' ? when(r.not_before) : when(r.finished_at)}</td>
-                  <td className="max-w-xs text-xs text-muted-foreground">
-                    {r.note}
-                    {r.campaign_id && <> · <Link className="underline" href={`/campaigns/detail/?id=${r.campaign_id}`}>{t('retests.campaign')}</Link></>}
-                  </td>
-                  <td>
-                    {canAct && r.status === 'pending' && (
-                      <Button variant="ghost" disabled={start.isPending} onClick={() => start.mutate(r.id)}>{t('retests.retestNow')}</Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
-        <p className="mt-3 text-xs text-muted-foreground">{t('retests.help')}</p>
+        <CardContent className="p-0">
+          {items.length === 0 ? (
+            <div className="p-6"><EmptyState title={t('retests.empty')} /></div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-6">{t('col.inject')}</TableHead>
+                  <TableHead>{t('col.host')}</TableHead>
+                  <TableHead>{t('col.status')}</TableHead>
+                  <TableHead>{t('col.attempts')}</TableHead>
+                  <TableHead>{t('col.dueFinished')}</TableHead>
+                  <TableHead>{t('col.note')}</TableHead>
+                  <TableHead className="pr-6" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((r) => (
+                  <TableRow key={r.id} className="align-top">
+                    <TableCell className="pl-6">
+                      <span className="font-mono text-xs">{r.inject_id}</span>
+                      <div className="text-xs text-muted-foreground">{r.technique_id}</div>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{r.target_host}</TableCell>
+                    <TableCell><Badge variant={TONE[r.status]}>{r.status.replace('_', ' ')}</Badge></TableCell>
+                    <TableCell className="tabular-nums">{r.attempts}</TableCell>
+                    <TableCell className="text-xs">{r.status === 'pending' ? when(r.not_before) : when(r.finished_at)}</TableCell>
+                    <TableCell className="max-w-xs text-xs text-muted-foreground">
+                      {r.note}
+                      {r.campaign_id && (
+                        <> · <Link className="font-medium text-foreground underline-offset-4 hover:underline" href={`/campaigns/detail/?id=${r.campaign_id}`}>{t('retests.campaign')}</Link></>
+                      )}
+                    </TableCell>
+                    <TableCell className="pr-6">
+                      {canAct && r.status === 'pending' && (
+                        <Button variant="ghost" size="sm" disabled={start.isPending} onClick={() => start.mutate(r.id)}>{t('retests.retestNow')}</Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
       </Card>
+      <p className="text-xs text-muted-foreground">{t('retests.help')}</p>
     </div>
   )
 }

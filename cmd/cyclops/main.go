@@ -180,6 +180,19 @@ func envHours(name string) time.Duration {
 	return time.Duration(n) * time.Hour
 }
 
+// envSeconds reads a positive whole number of seconds; unset or invalid means def.
+func envSeconds(name string, def int) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			log.Printf("cyclops: ignoring %s=%q (want a non-negative integer)", name, v)
+		} else {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return time.Duration(def) * time.Second
+}
+
 func env(name, def string) string {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 		return v
@@ -232,7 +245,11 @@ func run(ctx context.Context, cfgPath string) error {
 		}
 	}
 	gate := approval.New(st, audit, approval.Options{Policy: approval.Policy{RequireFor: requireFor}})
-	corr := correlator.New(siemClient, st, audit, correlator.Options{IngestionGrace: 30 * time.Second, MaxResults: cfg.Scope.MaxEventsPerCampaign,
+	grace := envSeconds("CYCLOPS_INGESTION_GRACE_SECONDS", 30)
+	if grace <= 0 {
+		grace = 30 * time.Second
+	}
+	corr := correlator.New(siemClient, st, audit, correlator.Options{IngestionGrace: grace, MaxResults: cfg.Scope.MaxEventsPerCampaign,
 		MarkerRequiredIDs: envList("CYCLOPS_MARKER_REQUIRED_EVENT_IDS")})
 	gaps := gapanalyzer.New(siemClient, st, audit)
 	writer, err := sigmawriter.New(env("CYCLOPS_TEMPLATES_DIR", "templates/sigma"), st, audit, sigmawriter.Options{})
@@ -271,6 +288,20 @@ func run(ctx context.Context, cfgPath string) error {
 		}
 		missionPlanner = pool
 	}
+	// The planner is swappable at runtime: an admin can configure the LLM
+	// (base URL, model, API key) on the settings page without a restart.
+	plannerSwap := agent.NewSwapPlanner(missionPlanner)
+	if saved, err := st.GetLLMSettings(ctx); err != nil {
+		log.Printf("cyclops: load llm settings: %v", err)
+	} else if saved != nil {
+		if pool, err := agent.NewLLMPool([]agent.LLMProfile{{Name: "ui", APIKey: saved.APIKey, Model: saved.Model,
+			BaseURL: saved.BaseURL, Timeout: time.Duration(saved.TimeoutSeconds) * time.Second}}); err == nil {
+			plannerSwap.Swap(pool)
+		} else {
+			log.Printf("cyclops: saved llm settings invalid, using deployment config: %v", err)
+		}
+	}
+	missionPlanner = plannerSwap
 	// Detection-coverage frontier: updated on every verdict, read by missions and the UI.
 	// CYCLOPS_COVERAGE_TTL_HOURS: how long a "detected" measurement stays valid (default 720 = 30 days).
 	// CYCLOPS_COVERAGE_RETEST_HOURS: minimum wait before a known gap is measured again (default 24).
@@ -292,8 +323,11 @@ func run(ctx context.Context, cfgPath string) error {
 	if reporter != nil { // a typed-nil *Reporter must never reach the interface
 		deps.Expectations = reporter
 	}
-	orch := orchestrator.New(deps,
-		orchestrator.Options{Scope: cfg.Scope, IngestionGrace: 30 * time.Second})
+	orchOpts := orchestrator.Options{Scope: cfg.Scope, IngestionGrace: grace}
+	if m := envSeconds("CYCLOPS_MEASURE_MARGIN_SECONDS", 0); m > 0 {
+		orchOpts.MeasureMargin = m
+	}
+	orch := orchestrator.New(deps, orchOpts)
 
 	// Campaigns left "running" by a crash can never finish: close them out.
 	if n, err := orch.RecoverOrphans(ctx, orphanAge); err != nil {
@@ -302,14 +336,22 @@ func run(ctx context.Context, cfgPath string) error {
 		log.Printf("cyclops: marked %d orphaned campaign(s) as error", n)
 	}
 
-	if n, err := restoreCustomInjects(ctx, cat, st); err != nil {
-		return fmt.Errorf("load custom injects: %w", err)
+	// Autonomous approval never survives a restart: revoke any agent inject
+	// still marked approved before restoring the catalog unapproved.
+	if n, err := st.RevokeAllAgentInjects(ctx); err != nil {
+		return fmt.Errorf("revoke autonomous injects: %w", err)
 	} else if n > 0 {
-		log.Printf("cyclops: loaded %d custom inject(s)", n)
+		log.Printf("cyclops: revoked %d autonomous inject approval(s) at startup", n)
+	}
+	if n, err := restoreCustomInjects(ctx, cat, st); err != nil {
+		return fmt.Errorf("load catalog injects: %w", err)
+	} else if n > 0 {
+		log.Printf("cyclops: loaded %d persisted inject(s)", n)
 	}
 	missions := agent.New(st, orch, cat, missionPlanner, audit, agent.Options{
 		Scope: cfg.Scope, HostPlatform: oaev.HostPlatform, Frontier: front,
 		Lessons: st, DailyTokenQuota: cfg.LLM.DailyTokenQuota,
+		Autonomous: cfg.Autonomous, CommandContractID: cfg.OpenAEV.CommandContractID,
 		Workers: envInt("CYCLOPS_AGENT_WORKERS", 0), MaxMissions: envInt("CYCLOPS_AGENT_MAX_MISSIONS", 0),
 	})
 	if n, err := missions.RecoverOrphans(ctx); err != nil {
@@ -336,6 +378,7 @@ func run(ctx context.Context, cfgPath string) error {
 		Orch: orch, Gate: gate, Store: st, Audit: audit,
 		Board: scoreboard.New(cat, st, scoreboard.Options{}), Planner: planner.New(cat, st, audit, planner.Options{}),
 		Catalog: cat, Config: cfg, Stream: srv.Broker(), LLMUsage: st, Lessons: st,
+		LLMSettings: st, PlannerSwap: plannerSwap,
 		Health: map[string]handlers.HealthCheck{
 			"database": st.Ping,
 			"siem":     siemClient.CheckConnectivity,

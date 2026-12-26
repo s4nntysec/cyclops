@@ -15,6 +15,10 @@ const badgeVariants = cva(
         destructive:
           "border-transparent bg-destructive text-destructive-foreground shadow hover:bg-destructive/80",
         outline: "text-foreground",
+        muted: "border-border bg-muted text-muted-foreground",
+        success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
+        warning: "border-amber-500/30 bg-amber-500/10 text-amber-400",
+        info: "border-primary/40 bg-primary/10 text-[hsl(var(--brand-bright))]",
       },
     },
     defaultVariants: {

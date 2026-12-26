@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/soow-sigma/cyclops/internal/agent"
 	"github.com/soow-sigma/cyclops/internal/server"
 	"github.com/soow-sigma/cyclops/internal/storage"
 )
@@ -21,6 +22,21 @@ type LLMUsageReader interface {
 // LessonReader exposes deterministic between-mission lessons (*storage.Store).
 type LessonReader interface {
 	ListLessons(ctx context.Context, host string, limit int) ([]storage.Lesson, error)
+}
+
+// LLMSettingsStore persists the runtime LLM planner configuration
+// (satisfied by *storage.Store).
+type LLMSettingsStore interface {
+	GetLLMSettings(ctx context.Context) (*storage.LLMSettings, error)
+	SaveLLMSettings(ctx context.Context, l *storage.LLMSettings) error
+	DeleteLLMSettings(ctx context.Context) error
+}
+
+// PlannerSwapper swaps the mission planner at runtime (*agent.SwapPlanner).
+type PlannerSwapper interface {
+	Swap(p agent.Planner)
+	Reset()
+	Current() agent.Planner
 }
 
 type usageItemView struct {

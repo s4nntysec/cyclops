@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/soow-sigma/cyclops/internal/agent"
+	"github.com/soow-sigma/cyclops/internal/catalog"
 	"github.com/soow-sigma/cyclops/internal/orchestrator"
 	"github.com/soow-sigma/cyclops/internal/server"
 	"github.com/soow-sigma/cyclops/internal/storage"
@@ -47,6 +48,7 @@ type missionView struct {
 	TargetHost  string         `json:"target_host"`
 	Mode        string         `json:"mode"`
 	DryRun      bool           `json:"dry_run"`
+	Autonomous  bool           `json:"autonomous"`
 	Planner     string         `json:"planner"`
 	Status      string         `json:"status"`
 	StopReason  *string        `json:"stop_reason"`
@@ -58,13 +60,14 @@ type missionView struct {
 }
 
 type missionStepView struct {
-	Seq        int        `json:"seq"`
-	Action     string     `json:"action"`
-	InjectID   *string    `json:"inject_id"`
-	Rationale  string     `json:"rationale"`
-	CampaignID *uuid.UUID `json:"campaign_id"`
-	Outcome    *string    `json:"outcome"`
-	CreatedAt  time.Time  `json:"created_at"`
+	Seq        int         `json:"seq"`
+	Action     string      `json:"action"`
+	InjectID   *string     `json:"inject_id"`
+	Rationale  string      `json:"rationale"`
+	CampaignID *uuid.UUID  `json:"campaign_id"`
+	Outcome    *string     `json:"outcome"`
+	CreatedAt  time.Time   `json:"created_at"`
+	Inject     *injectView `json:"inject,omitempty"`
 }
 
 func toMission(m *storage.Mission) missionView {
@@ -75,7 +78,8 @@ func toMission(m *storage.Mission) missionView {
 	if u == nil {
 		u = map[string]any{}
 	}
-	return missionView{ID: m.ID, Goal: m.Goal, TargetHost: m.TargetHost, Mode: m.Mode, DryRun: m.DryRun, Planner: m.Planner,
+	return missionView{ID: m.ID, Goal: m.Goal, TargetHost: m.TargetHost, Mode: m.Mode, DryRun: m.DryRun,
+		Autonomous: m.Autonomous, Planner: m.Planner,
 		Status: m.Status, StopReason: m.StopReason, Budget: b, Usage: u, InitiatedBy: m.InitiatedBy,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
 }
@@ -122,8 +126,24 @@ func (a *api) getMission(w http.ResponseWriter, r *http.Request) {
 	}
 	sv := make([]missionStepView, 0, len(steps))
 	for _, s := range steps {
-		sv = append(sv, missionStepView{Seq: s.Seq, Action: s.Action, InjectID: s.InjectID, Rationale: s.Rationale,
-			CampaignID: s.CampaignID, Outcome: s.Outcome, CreatedAt: s.CreatedAt})
+		v := missionStepView{Seq: s.Seq, Action: s.Action, InjectID: s.InjectID, Rationale: s.Rationale,
+			CampaignID: s.CampaignID, Outcome: s.Outcome, CreatedAt: s.CreatedAt}
+		if s.InjectID != nil && a.Catalog != nil {
+			if sp, gerr := a.Catalog.Get(*s.InjectID); gerr == nil {
+				iv := toInject(*sp)
+				v.Inject = &iv
+			}
+		}
+		sv = append(sv, v)
+	}
+	// Generated injects of this mission, for script review in the detail view.
+	missionInjects := []injectView{}
+	if a.Catalog != nil {
+		for _, sp := range a.Catalog.All() {
+			if sp.Source == catalog.SourceAgent && sp.MissionID == id.String() {
+				missionInjects = append(missionInjects, toInject(sp))
+			}
+		}
 	}
 	ins, err := a.Missions.ListIntents(r.Context(), id)
 	if err != nil {
@@ -135,7 +155,7 @@ func (a *api) getMission(w http.ResponseWriter, r *http.Request) {
 		iv = append(iv, intentView{Seq: i.Seq, InjectID: i.InjectID, Status: i.Status, Outcome: i.Outcome,
 			CampaignID: i.CampaignID, ClaimedBy: i.ClaimedBy, CreatedAt: i.CreatedAt, FinishedAt: i.FinishedAt})
 	}
-	server.WriteJSON(w, http.StatusOK, map[string]any{"mission": toMission(m), "steps": sv, "intents": iv})
+	server.WriteJSON(w, http.StatusOK, map[string]any{"mission": toMission(m), "steps": sv, "intents": iv, "injects": missionInjects})
 }
 
 type startMissionReq struct {
@@ -143,6 +163,7 @@ type startMissionReq struct {
 	TargetHost string       `json:"target_host"`
 	Mode       string       `json:"mode"`
 	DryRun     bool         `json:"dry_run"`
+	Autonomous bool         `json:"autonomous"`
 	Budget     agent.Budget `json:"budget"`
 }
 
@@ -151,8 +172,12 @@ func (a *api) startMission(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, &req) {
 		return
 	}
+	if req.Autonomous && (a.Config == nil || !a.Config.Autonomous.Enabled) {
+		server.WriteError(w, http.StatusBadRequest, "autonomous mode is disabled")
+		return
+	}
 	m, err := a.MissionRunner.Start(r.Context(), agent.StartRequest{Goal: req.Goal, TargetHost: req.TargetHost,
-		Mode: req.Mode, DryRun: req.DryRun, Budget: req.Budget, Actor: actor(principal(r))})
+		Mode: req.Mode, DryRun: req.DryRun, Autonomous: req.Autonomous, Budget: req.Budget, Actor: actor(principal(r))})
 	switch {
 	case errors.Is(err, agent.ErrInvalid):
 		server.WriteError(w, http.StatusBadRequest, errText(err))

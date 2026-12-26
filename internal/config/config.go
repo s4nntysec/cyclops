@@ -22,6 +22,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -47,18 +48,22 @@ const (
 	defaultSIEMTimeoutSecs      = 30
 	defaultSIEMRateLimitRPS     = 5.0
 	defaultMaxEventsPerCampaign = 1000
+	defaultAutonomousMaxInjects = 5
+	defaultAutonomousMaxScript  = 16384
+	defaultAutonomousMaxTimeout = 120
 )
 
 // Config is the fully-resolved CyclOps configuration.
 type Config struct {
-	DB      DBConfig
-	OpenAEV OpenAEVConfig
-	SIEM    SIEMConfig
-	LLM     LLMConfig
-	Scope   ScopeConfig
-	Auth    AuthConfig
-	Server  ServerConfig
-	Secrets SecretBackend
+	DB         DBConfig
+	OpenAEV    OpenAEVConfig
+	SIEM       SIEMConfig
+	LLM        LLMConfig
+	Autonomous AutonomousConfig
+	Scope      ScopeConfig
+	Auth       AuthConfig
+	Server     ServerConfig
+	Secrets    SecretBackend
 }
 
 // ServerConfig controls the HTTP server and session handling.
@@ -92,6 +97,21 @@ type OpenAEVConfig struct {
 	APIKey         string // secret — never logged
 	TimeoutSeconds int
 	MaxRetries     int
+	// CommandContractID is the UUID of the parametrized command contract used
+	// by autonomous mode (inject_content with interpreter/command/cleanup).
+	CommandContractID string
+}
+
+// AutonomousConfig gates the autonomous purple-team mode. It is opt-in: the
+// API refuses autonomous missions unless Enabled is true, and generated
+// command injects are only auto-approved when both Enabled and AutoApprove are
+// true (and only on canary hosts).
+type AutonomousConfig struct {
+	Enabled             bool
+	AutoApprove         bool
+	MaxGeneratedInjects int
+	MaxScriptBytes      int
+	MaxTimeoutSeconds   int
 }
 
 // LLMProfile is one provider in the planner failover chain. Prices are
@@ -160,6 +180,9 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("siem.timeout_seconds", defaultSIEMTimeoutSecs)
 	v.SetDefault("siem.rate_limit_rps", defaultSIEMRateLimitRPS)
 	v.SetDefault("scope.max_events_per_campaign", defaultMaxEventsPerCampaign)
+	v.SetDefault("autonomous.max_generated_injects", defaultAutonomousMaxInjects)
+	v.SetDefault("autonomous.max_script_bytes", defaultAutonomousMaxScript)
+	v.SetDefault("autonomous.max_timeout_seconds", defaultAutonomousMaxTimeout)
 	v.SetDefault("secret_backend", string(SecretBackendEnv))
 
 	if configPath != "" {
@@ -176,34 +199,40 @@ func Load(configPath string) (*Config, error) {
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	for key, env := range map[string]string{
-		"db.url":                        "CYCLOPS_DB_URL",
-		"db.pool_size":                  "CYCLOPS_DB_POOL_SIZE",
-		"openaev.base_url":              "CYCLOPS_OPENAEV_BASE_URL",
-		"openaev.api_key":               "CYCLOPS_OPENAEV_API_KEY",
-		"openaev.timeout_seconds":       "CYCLOPS_OPENAEV_TIMEOUT_SECONDS",
-		"openaev.max_retries":           "CYCLOPS_OPENAEV_MAX_RETRIES",
-		"siem.base_url":                 "CYCLOPS_FORTISIEM_BASE_URL",
-		"siem.username":                 "CYCLOPS_FORTISIEM_USERNAME",
-		"siem.password":                 "CYCLOPS_FORTISIEM_PASSWORD",
-		"siem.timeout_seconds":          "CYCLOPS_FORTISIEM_TIMEOUT_SECONDS",
-		"siem.rate_limit_rps":           "CYCLOPS_FORTISIEM_RATE_LIMIT_RPS",
-		"siem.tls_pin_sha256":           "CYCLOPS_FORTISIEM_TLS_PIN_SHA256",
-		"siem.ca_file":                  "CYCLOPS_FORTISIEM_CA_FILE",
-		"llm.api_key":                   "CYCLOPS_LLM_API_KEY",
-		"llm.model":                     "CYCLOPS_LLM_MODEL",
-		"llm.base_url":                  "CYCLOPS_LLM_BASE_URL",
-		"llm.profiles":                  "CYCLOPS_LLM_PROFILES",
-		"llm.daily_token_quota":         "CYCLOPS_LLM_DAILY_TOKEN_QUOTA",
-		"scope.canary_hosts":            "CYCLOPS_CANARY_HOSTS",
-		"scope.canary_users":            "CYCLOPS_CANARY_USERS",
-		"scope.max_events_per_campaign": "CYCLOPS_MAX_EVENTS_PER_CAMPAIGN",
-		"secret_backend":                "CYCLOPS_SECRET_BACKEND",
-		"server.port":                   "CYCLOPS_SERVER_PORT",
-		"server.jwt_secret":             "CYCLOPS_SERVER_JWT_SECRET",
-		"server.jwt_secret_previous":    "CYCLOPS_SERVER_JWT_SECRET_PREVIOUS",
-		"server.session_ttl_hours":      "CYCLOPS_SERVER_SESSION_TTL_HOURS",
-		"auth.initial_admin_user":       "CYCLOPS_AUTH_INITIAL_ADMIN_USER",
-		"auth.initial_admin_password":   "CYCLOPS_AUTH_INITIAL_ADMIN_PASSWORD",
+		"db.url":                           "CYCLOPS_DB_URL",
+		"db.pool_size":                     "CYCLOPS_DB_POOL_SIZE",
+		"openaev.base_url":                 "CYCLOPS_OPENAEV_BASE_URL",
+		"openaev.api_key":                  "CYCLOPS_OPENAEV_API_KEY",
+		"openaev.timeout_seconds":          "CYCLOPS_OPENAEV_TIMEOUT_SECONDS",
+		"openaev.max_retries":              "CYCLOPS_OPENAEV_MAX_RETRIES",
+		"openaev.command_contract_id":      "CYCLOPS_OPENAEV_COMMAND_CONTRACT_ID",
+		"autonomous.enabled":               "CYCLOPS_AUTONOMOUS_ENABLED",
+		"autonomous.auto_approve":          "CYCLOPS_AUTONOMOUS_AUTO_APPROVE",
+		"autonomous.max_generated_injects": "CYCLOPS_AUTONOMOUS_MAX_GENERATED_INJECTS",
+		"autonomous.max_script_bytes":      "CYCLOPS_AUTONOMOUS_MAX_SCRIPT_BYTES",
+		"autonomous.max_timeout_seconds":   "CYCLOPS_AUTONOMOUS_MAX_TIMEOUT_SECONDS",
+		"siem.base_url":                    "CYCLOPS_FORTISIEM_BASE_URL",
+		"siem.username":                    "CYCLOPS_FORTISIEM_USERNAME",
+		"siem.password":                    "CYCLOPS_FORTISIEM_PASSWORD",
+		"siem.timeout_seconds":             "CYCLOPS_FORTISIEM_TIMEOUT_SECONDS",
+		"siem.rate_limit_rps":              "CYCLOPS_FORTISIEM_RATE_LIMIT_RPS",
+		"siem.tls_pin_sha256":              "CYCLOPS_FORTISIEM_TLS_PIN_SHA256",
+		"siem.ca_file":                     "CYCLOPS_FORTISIEM_CA_FILE",
+		"llm.api_key":                      "CYCLOPS_LLM_API_KEY",
+		"llm.model":                        "CYCLOPS_LLM_MODEL",
+		"llm.base_url":                     "CYCLOPS_LLM_BASE_URL",
+		"llm.profiles":                     "CYCLOPS_LLM_PROFILES",
+		"llm.daily_token_quota":            "CYCLOPS_LLM_DAILY_TOKEN_QUOTA",
+		"scope.canary_hosts":               "CYCLOPS_CANARY_HOSTS",
+		"scope.canary_users":               "CYCLOPS_CANARY_USERS",
+		"scope.max_events_per_campaign":    "CYCLOPS_MAX_EVENTS_PER_CAMPAIGN",
+		"secret_backend":                   "CYCLOPS_SECRET_BACKEND",
+		"server.port":                      "CYCLOPS_SERVER_PORT",
+		"server.jwt_secret":                "CYCLOPS_SERVER_JWT_SECRET",
+		"server.jwt_secret_previous":       "CYCLOPS_SERVER_JWT_SECRET_PREVIOUS",
+		"server.session_ttl_hours":         "CYCLOPS_SERVER_SESSION_TTL_HOURS",
+		"auth.initial_admin_user":          "CYCLOPS_AUTH_INITIAL_ADMIN_USER",
+		"auth.initial_admin_password":      "CYCLOPS_AUTH_INITIAL_ADMIN_PASSWORD",
 	} {
 		_ = v.BindEnv(key, env)
 	}
@@ -234,10 +263,11 @@ func Load(configPath string) (*Config, error) {
 			PoolSize: v.GetInt("db.pool_size"),
 		},
 		OpenAEV: OpenAEVConfig{
-			BaseURL:        v.GetString("openaev.base_url"),
-			APIKey:         secret("openaev.api_key", "CYCLOPS_OPENAEV_API_KEY"),
-			TimeoutSeconds: v.GetInt("openaev.timeout_seconds"),
-			MaxRetries:     v.GetInt("openaev.max_retries"),
+			BaseURL:           v.GetString("openaev.base_url"),
+			APIKey:            secret("openaev.api_key", "CYCLOPS_OPENAEV_API_KEY"),
+			TimeoutSeconds:    v.GetInt("openaev.timeout_seconds"),
+			MaxRetries:        v.GetInt("openaev.max_retries"),
+			CommandContractID: strings.TrimSpace(v.GetString("openaev.command_contract_id")),
 		},
 		SIEM: SIEMConfig{
 			BaseURL:        v.GetString("siem.base_url"),
@@ -254,6 +284,13 @@ func Load(configPath string) (*Config, error) {
 			BaseURL:         strings.TrimSpace(v.GetString("llm.base_url")),
 			Profiles:        profiles,
 			DailyTokenQuota: v.GetInt("llm.daily_token_quota"),
+		},
+		Autonomous: AutonomousConfig{
+			Enabled:             v.GetBool("autonomous.enabled"),
+			AutoApprove:         v.GetBool("autonomous.auto_approve"),
+			MaxGeneratedInjects: v.GetInt("autonomous.max_generated_injects"),
+			MaxScriptBytes:      v.GetInt("autonomous.max_script_bytes"),
+			MaxTimeoutSeconds:   v.GetInt("autonomous.max_timeout_seconds"),
 		},
 		Scope: ScopeConfig{
 			CanaryHosts:          csvSlice(v, "scope.canary_hosts"),
@@ -397,6 +434,23 @@ func (c *Config) validate() error {
 
 	if c.Server.JWTSecretPrevious != "" && len(c.Server.JWTSecretPrevious) < 32 {
 		errs = append(errs, errors.New("config: server.jwt_secret_previous must be at least 32 bytes when set"))
+	}
+	if c.Autonomous.AutoApprove && !c.Autonomous.Enabled {
+		errs = append(errs, errors.New("config: autonomous.auto_approve requires autonomous.enabled"))
+	}
+	if c.Autonomous.MaxGeneratedInjects < 1 || c.Autonomous.MaxGeneratedInjects > 20 {
+		errs = append(errs, fmt.Errorf("config: autonomous.max_generated_injects %d must be 1..20", c.Autonomous.MaxGeneratedInjects))
+	}
+	if c.Autonomous.MaxScriptBytes < 1 || c.Autonomous.MaxScriptBytes > 65536 {
+		errs = append(errs, fmt.Errorf("config: autonomous.max_script_bytes %d must be 1..65536", c.Autonomous.MaxScriptBytes))
+	}
+	if c.Autonomous.MaxTimeoutSeconds < 1 || c.Autonomous.MaxTimeoutSeconds > 600 {
+		errs = append(errs, fmt.Errorf("config: autonomous.max_timeout_seconds %d must be 1..600", c.Autonomous.MaxTimeoutSeconds))
+	}
+	if id := strings.TrimSpace(c.OpenAEV.CommandContractID); id != "" {
+		if ok, _ := regexp.MatchString(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`, id); !ok {
+			errs = append(errs, errors.New("config: openaev.command_contract_id must be a UUID"))
+		}
 	}
 	if c.LLM.DailyTokenQuota < 0 {
 		errs = append(errs, errors.New("config: llm.daily_token_quota must be >= 0"))

@@ -2,11 +2,20 @@
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
+import { Info, TriangleAlert } from 'lucide-react'
 import { api } from '@/lib/api'
-import { Label } from '@/components/ui/label'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Banner, Button, Card, ErrorBox, Loading, PageHeader } from '@/components/ui'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { PageHeader } from '@/components/page-header'
+import { LoadingState } from '@/components/states'
+import { ErrorAlert } from '@/components/error-alert'
 import { useT } from '@/components/providers'
+
+const ALL = '__all__'
 
 export default function NewCampaign() {
   const t = useT()
@@ -38,34 +47,80 @@ export default function NewCampaign() {
     } catch (err) { setError(err); setBusy(false) }
   }
 
-  if (cat.isLoading || scope.isLoading) return <Loading />
+  if (cat.isLoading || scope.isLoading) return <LoadingState />
   return (
-    <div className="max-w-xl">
+    <div className="max-w-xl space-y-4">
       <PageHeader title={t('campaigns.new')} />
       <Card>
-        <form onSubmit={submit} className="space-y-4">
-          <div className="space-y-1"><Label htmlFor="tac">{t('col.tactic')}</Label>
-            <select id="tac" className="w-full" value={tactic} onChange={(e) => { setTactic(e.target.value); setInjectId('') }}>
-              <option value="">{t('common.allTactics')}</option>{tactics.map((tc) => <option key={tc}>{tc}</option>)}</select></div>
-          <div className="space-y-1"><Label htmlFor="inj">{t('col.inject')}</Label>
-            <select id="inj" className="w-full" value={injectId} onChange={(e) => setInjectId(e.target.value)} required>
-              <option value="">{t('common.select')}</option>{injects.map((i) => <option key={i.id} value={i.id}>{i.technique_id} — {i.technique_name} ({i.blast_radius})</option>)}</select>
-            {inject && <p className="text-xs text-muted-foreground">{inject.description} {t('campNew.injectMeta', { events: inject.expected_event_ids.join(', '), window: inject.detection_window_seconds })}</p>}</div>
-          <div className="space-y-1"><Label htmlFor="host">{t('campNew.targetHost')}</Label>
-            <select id="host" className="w-full" value={host} onChange={(e) => setHost(e.target.value)} required>
-              <option value="">{t('common.select')}</option>{hosts.map((h) => <option key={h}>{h}</option>)}</select>
-            {hosts.length === 0 && <p className="text-xs text-red-400">{t('campNew.noCanary')}</p>}</div>
-          <div className="space-y-1"><Label htmlFor="mode">{t('col.mode')}</Label>
-            <select id="mode" className="w-full" value={mode} onChange={(e) => setMode(e.target.value as 'execute' | 'measure')}>
-              <option value="measure">{t('campNew.modeMeasure')}</option>
-              <option value="execute">{t('campNew.modeExecute')}</option></select></div>
-          <div className="flex items-center gap-2"><Checkbox id="dry" checked={dryRun} onCheckedChange={(v) => setDryRun(v === true)} />
-            <Label htmlFor="dry">{t('campNew.dryRun')}</Label></div>
-          {needsApproval && <Banner tone="yellow">{t('campNew.needsApproval', { blast: inject?.blast_radius ?? '' })}</Banner>}
-          {mode === 'execute' && !dryRun && !needsApproval && inject && <Banner tone="yellow">{t('campNew.willExecute', { host: host || t('common.theHost') })}</Banner>}
-          <ErrorBox error={error} />
-          <Button type="submit" disabled={busy || !inject || !hostOK}>{t('campNew.create')}</Button>
-        </form>
+        <CardHeader>
+          <CardTitle className="text-base">{t('campaigns.new')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} className="grid gap-4">
+            <div className="grid gap-2">
+              <Label htmlFor="tac">{t('col.tactic')}</Label>
+              <Select value={tactic || ALL} onValueChange={(v) => { setTactic(v === ALL ? '' : v); setInjectId('') }}>
+                <SelectTrigger id="tac"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>{t('common.allTactics')}</SelectItem>
+                  {tactics.map((tc) => <SelectItem key={tc} value={tc}>{tc}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="inj">{t('col.inject')}</Label>
+              <Select value={injectId || undefined} onValueChange={setInjectId}>
+                <SelectTrigger id="inj"><SelectValue placeholder={t('common.select')} /></SelectTrigger>
+                <SelectContent>
+                  {injects.map((i) => <SelectItem key={i.id} value={i.id}>{i.technique_id} — {i.technique_name} ({i.blast_radius})</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {inject && (
+                <p className="text-xs text-muted-foreground">
+                  {inject.description} {t('campNew.injectMeta', { events: inject.expected_event_ids.join(', '), window: inject.detection_window_seconds })}
+                </p>
+              )}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="host">{t('campNew.targetHost')}</Label>
+              <Select value={host || undefined} onValueChange={setHost}>
+                <SelectTrigger id="host"><SelectValue placeholder={t('common.select')} /></SelectTrigger>
+                <SelectContent>
+                  {hosts.map((h) => <SelectItem key={h} value={h}>{h}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {hosts.length === 0 && <p className="text-xs text-red-400">{t('campNew.noCanary')}</p>}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="mode">{t('col.mode')}</Label>
+              <Select value={mode} onValueChange={(v) => setMode(v as 'execute' | 'measure')}>
+                <SelectTrigger id="mode"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="measure">{t('campNew.modeMeasure')}</SelectItem>
+                  <SelectItem value="execute">{t('campNew.modeExecute')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox id="dry" checked={dryRun} onCheckedChange={(v) => setDryRun(v === true)} />
+              <Label htmlFor="dry">{t('campNew.dryRun')}</Label>
+            </div>
+            {needsApproval && (
+              <Alert variant="warning">
+                <TriangleAlert className="h-4 w-4" />
+                <AlertDescription>{t('campNew.needsApproval', { blast: inject?.blast_radius ?? '' })}</AlertDescription>
+              </Alert>
+            )}
+            {mode === 'execute' && !dryRun && !needsApproval && inject && (
+              <Alert variant="warning">
+                <Info className="h-4 w-4" />
+                <AlertDescription>{t('campNew.willExecute', { host: host || t('common.theHost') })}</AlertDescription>
+              </Alert>
+            )}
+            <ErrorAlert error={error} />
+            <Button type="submit" disabled={busy || !inject || !hostOK} className="w-fit">{t('campNew.create')}</Button>
+          </form>
+        </CardContent>
       </Card>
     </div>
   )

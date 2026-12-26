@@ -43,15 +43,26 @@ func (r *InjectResult) Terminal() bool {
 	return r.Status == StatusCompleted || r.Status == StatusFailed
 }
 
+// InjectContent is the command payload sent via inject_content when running a
+// parametrized command contract (autonomous mode). Nil/zero fields mean the
+// regular fixed-contract payload ({}).
+type InjectContent struct {
+	Interpreter    string `json:"interpreter,omitempty"`
+	Command        string `json:"command,omitempty"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	CleanupCommand string `json:"cleanup_command,omitempty"`
+}
+
 // Iface is the contract other packages (orchestrator) depend on, so tests can
 // substitute a fake and never touch the network.
 type Iface interface {
 	ListInjects(ctx context.Context) ([]map[string]any, error)
 	FireInject(ctx context.Context, injectID, targetHost string, targetUser *string,
-		campaignID string, dryRun bool) (*InjectResult, error)
+		campaignID string, dryRun bool, content *InjectContent) (*InjectResult, error)
 	GetCampaignStatus(ctx context.Context, campaignID string) (*InjectResult, error)
 	WaitForCompletion(ctx context.Context, campaignID string,
 		timeout, pollInterval time.Duration) (*InjectResult, error)
+	CancelAtomic(ctx context.Context, campaignID string) error
 }
 
 var _ Iface = (*Client)(nil)

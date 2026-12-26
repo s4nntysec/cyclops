@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/soow-sigma/cyclops/internal/agent"
 	"github.com/soow-sigma/cyclops/internal/approval"
 	"github.com/soow-sigma/cyclops/internal/auditlog"
 	"github.com/soow-sigma/cyclops/internal/catalog"
@@ -245,6 +246,8 @@ type rig struct {
 	gate    *fakeGate
 	st      *fakeStore
 	au      *fakeAudit
+	llm     *fakeLLMSettings
+	swap    *agent.SwapPlanner
 	plan    *fakePlan
 	cfg     *config.Config
 	toks    map[string]string
@@ -294,11 +297,14 @@ func newRig(t *testing.T) *rig {
 	rg.cs, rg.ct = &fakeCatStore{}, &fakeContracts{known: map[string]bool{"6027c0a6-b6aa-5b8c-8d3d-acbb26a13b95": true}}
 	rg.st = &fakeStore{camps: map[uuid.UUID]*storage.Campaign{camp.ID: camp}, rules: map[uuid.UUID]*storage.SigmaRule{rule.ID: rule}}
 	rg.usage, rg.lessons = &fakeUsage{}, &fakeLessons{}
+	rg.llm = &fakeLLMSettings{}
+	rg.swap = agent.NewSwapPlanner(agent.Heuristic{})
 	rg.orch.submit = func(r orchestrator.SubmitRequest) (*orchestrator.SubmitResult, error) {
 		return &orchestrator.SubmitResult{Campaign: &storage.Campaign{ID: uuid.New(), Status: "planned"}}, nil
 	}
 	Register(srv, Deps{Orch: rg.orch, Gate: rg.gate, Store: rg.st, Audit: rg.au, Board: fakeBoard{sum: &scoreboard.Summary{Days: 30, OpenGaps: map[string]int{"rule_gap": 1}}},
 		Planner: rg.plan, Catalog: cat, Config: cfg, Stream: srv.Broker(), Missions: rg.miss, MissionRunner: rg.miss, Coverage: fakeCoverage{}, Retests: rg.rt, CatalogStore: rg.cs, Contracts: rg.ct, LLMUsage: rg.usage, Lessons: rg.lessons,
+		LLMSettings: rg.llm, PlannerSwap: rg.swap,
 		Health: map[string]HealthCheck{"database": func(context.Context) error { return nil },
 			"siem": func(context.Context) error { return errors.New("dial tcp 10.0.0.5: password=SUPER-SECRET-SIEM") }}})
 	rg.h = srv.Handler()
@@ -353,6 +359,7 @@ func TestEveryRouteRequiresAuthentication(t *testing.T) {
 		{"POST", "/sigma/" + id + "/reject"}, {"POST", "/sigma/" + id + "/approve"}, {"GET", "/scoreboard"}, {"GET", "/scoreboard/tactics"},
 		{"GET", "/scoreboard/trend"}, {"GET", "/catalog"}, {"GET", "/catalog/x"}, {"GET", "/audit"}, {"POST", "/audit/verify"},
 		{"GET", "/plan"}, {"GET", "/plan/gaps"}, {"POST", "/plan/enqueue"}, {"GET", "/scope"}, {"GET", "/settings"}, {"PUT", "/settings"}, {"GET", "/settings/healthcheck"},
+		{"GET", "/settings/llm"}, {"PUT", "/settings/llm"}, {"POST", "/settings/llm/test"},
 	} {
 		if rec := r.do("", rt[0], "/api/v1"+rt[1], "{}"); rec.Code != 401 {
 			t.Errorf("%s %s without token => %d", rt[0], rt[1], rec.Code)
@@ -376,6 +383,9 @@ func TestRoleMatrix(t *testing.T) {
 		{"GET", "/settings", "", false, false, true},
 		{"PUT", "/settings", "{}", false, false, true},
 		{"GET", "/settings/healthcheck", "", false, false, true},
+		{"GET", "/settings/llm", "", false, false, true},
+		{"PUT", "/settings/llm", `{"base_url":"https://llm.example/v1","model":"m","api_key":"k"}`, false, false, true},
+		{"POST", "/settings/llm/test", "{}", false, false, true},
 		{"GET", "/approvals", "", true, true, true},
 		{"POST", "/campaigns", `{}`, true, true, true},
 	} {
@@ -747,6 +757,125 @@ func TestPlannerEndpoints(t *testing.T) {
 		if rec := r.do("op", "POST", "/api/v1/plan/enqueue", `{"inject_id":"i","reason":"r"}`); rec.Code != code {
 			t.Errorf("%v => %d want %d", err, rec.Code, code)
 		}
+	}
+}
+
+type fakeLLMSettings struct {
+	mu    sync.Mutex
+	saved *storage.LLMSettings
+	err   error
+}
+
+func (f *fakeLLMSettings) GetLLMSettings(context.Context) (*storage.LLMSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.saved, f.err
+}
+func (f *fakeLLMSettings) SaveLLMSettings(_ context.Context, l *storage.LLMSettings) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.saved = l
+	return nil
+}
+func (f *fakeLLMSettings) DeleteLLMSettings(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.saved = nil
+	return nil
+}
+
+func TestLLMSettingsLifecycle(t *testing.T) {
+	r := newRig(t)
+
+	// No row yet: the planner falls back to the deployment config (none here).
+	rec := r.do("adm", "GET", "/api/v1/settings/llm", "")
+	want(t, rec, 200)
+	if m := decode(t, rec); m["source"] != "none" || m["planner"] != "heuristic" {
+		t.Errorf("initial llm settings = %v", m)
+	}
+
+	// Only admins may touch it.
+	want(t, r.do("op", "PUT", "/api/v1/settings/llm", `{"base_url":"https://llm.example/v1","model":"m","api_key":"k"}`), 403)
+	want(t, r.do("op", "GET", "/api/v1/settings/llm", ""), 403)
+
+	// Save swaps the planner in-place and never echoes the key.
+	body := `{"base_url":"https://llm.example/v1","model":"m-1","api_key":"KEY-SUPER-SECRET","timeout_seconds":45}`
+	rec = r.do("adm", "PUT", "/api/v1/settings/llm", body)
+	want(t, rec, 200)
+	if strings.Contains(rec.Body.String(), "KEY-SUPER-SECRET") {
+		t.Fatalf("llm settings leak the key: %s", rec.Body)
+	}
+	m := decode(t, rec)
+	if m["source"] != "database" || m["planner"] != "llm:ui" || m["api_key_configured"] != true || m["model"] != "m-1" || m["timeout_seconds"] != float64(45) {
+		t.Errorf("saved llm settings = %v", m)
+	}
+	if r.swap.Current().Name() != "llm:ui" {
+		t.Errorf("planner not swapped: %s", r.swap.Current().Name())
+	}
+	if r.llm.saved == nil || r.llm.saved.UpdatedBy != "adm" {
+		t.Errorf("updated_by not recorded: %+v", r.llm.saved)
+	}
+	rec = r.do("adm", "GET", "/api/v1/settings", "")
+	want(t, rec, 200)
+	if m := decode(t, rec); m["llm"] == nil || m["llm"].(map[string]any)["source"] != "database" || m["llm"].(map[string]any)["planner"] != "llm:ui" {
+		t.Errorf("settings llm = %v", m["llm"])
+	}
+
+	// A blank key keeps the stored one; other fields update.
+	rec = r.do("adm", "PUT", "/api/v1/settings/llm", `{"base_url":"https://llm.example/v1","model":"m-2","timeout_seconds":45}`)
+	want(t, rec, 200)
+	r.llm.mu.Lock()
+	kept := r.llm.saved.APIKey
+	r.llm.mu.Unlock()
+	if kept != "KEY-SUPER-SECRET" {
+		t.Error("blank api_key must keep the stored key")
+	}
+
+	// Invalid base URL is rejected and keeps the previous planner.
+	want(t, r.do("adm", "PUT", "/api/v1/settings/llm", `{"base_url":"ftp://nope","model":"m","api_key":"k"}`), 400)
+	if r.swap.Current().Name() != "llm:ui" {
+		t.Errorf("invalid config must not swap: %s", r.swap.Current().Name())
+	}
+	// Out-of-range timeout.
+	want(t, r.do("adm", "PUT", "/api/v1/settings/llm", `{"base_url":"https://llm.example/v1","model":"m","api_key":"k","timeout_seconds":999}`), 400)
+
+	// The first save requires a key.
+	r2 := newRig(t)
+	want(t, r2.do("adm", "PUT", "/api/v1/settings/llm", `{"base_url":"https://llm.example/v1","model":"m","api_key":""}`), 400)
+
+	// Test endpoint probes without leaking anything; a local server answers.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":9,"completion_tokens":2}}`))
+	}))
+	defer srv.Close()
+	rec = r.do("adm", "POST", "/api/v1/settings/llm/test", `{"base_url":"`+srv.URL+`","model":"m-1","api_key":"KEY-SUPER-SECRET"}`)
+	want(t, rec, 200)
+	m = decode(t, rec)
+	if m["ok"] != true || m["latency_ms"] == nil || m["tokens_in"] != float64(9) {
+		t.Errorf("probe = %v", m)
+	}
+	if strings.Contains(rec.Body.String(), "KEY-SUPER-SECRET") {
+		t.Fatalf("probe leaks the key: %s", rec.Body)
+	}
+
+	// With nothing configured the probe is a 400, not a panic.
+	want(t, r2.do("adm", "POST", "/api/v1/settings/llm/test", `{}`), 400)
+
+	// Clearing the base URL reverts to the deployment config and the heuristic planner.
+	rec = r.do("adm", "PUT", "/api/v1/settings/llm", `{"base_url":""}`)
+	want(t, rec, 200)
+	if m := decode(t, rec); m["source"] != "none" {
+		t.Errorf("cleared llm settings = %v", m)
+	}
+	if r.swap.Current().Name() != "heuristic" {
+		t.Errorf("planner not restored: %s", r.swap.Current().Name())
 	}
 }
 

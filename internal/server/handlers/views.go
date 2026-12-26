@@ -129,11 +129,27 @@ type injectView struct {
 	// Executable: a ThreatOps contract is mapped (the contract id itself is not exposed).
 	Executable bool   `json:"executable"`
 	Platform   string `json:"platform"`
+	// Agent-generated injects (source=agent): mission scope, auto-approval,
+	// revocation and the command/script for human review.
+	MissionID      string `json:"mission_id,omitempty"`
+	AutoApproved   bool   `json:"auto_approved"`
+	Revoked        bool   `json:"revoked"`
+	Interpreter    string `json:"interpreter,omitempty"`
+	Command        string `json:"command,omitempty"`
+	CleanupCommand string `json:"cleanup_command,omitempty"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
 func toInject(s catalog.InjectSpec) injectView {
-	return injectView{s.ID, s.TechniqueID, s.TechniqueName, s.Tactic, s.Description, nz(s.DataSources), nz(s.ExpectedEventIDs),
-		s.DetectionWindowSeconds, s.BlastRadius, s.Approved, s.CostEstimate, s.Source, s.CreatedBy, s.ApprovedBy, s.InjectorContractID != "", s.Platform}
+	return injectView{
+		ID: s.ID, TechniqueID: s.TechniqueID, TechniqueName: s.TechniqueName, Tactic: s.Tactic,
+		Description: s.Description, DataSources: nz(s.DataSources), ExpectedEventIDs: nz(s.ExpectedEventIDs),
+		DetectionWindowSeconds: s.DetectionWindowSeconds, BlastRadius: s.BlastRadius, Approved: s.Approved,
+		CostEstimate: s.CostEstimate, Source: s.Source, CreatedBy: s.CreatedBy, ApprovedBy: s.ApprovedBy,
+		Executable: s.InjectorContractID != "", Platform: s.Platform,
+		MissionID: s.MissionID, AutoApproved: s.AutoApproved, Revoked: s.Revoked,
+		Interpreter: s.Interpreter, Command: s.Command, CleanupCommand: s.CleanupCommand, TimeoutSeconds: s.TimeoutSeconds,
+	}
 }
 
 func nz(s []string) []string {

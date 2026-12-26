@@ -68,6 +68,22 @@ type Catalog interface {
 	ListApproved() []catalog.InjectSpec
 }
 
+// AgentCatalog is the mutation surface needed by autonomous mode (satisfied by
+// *catalog.Catalog). Kept separate so read-only fakes stay small.
+type AgentCatalog interface {
+	Get(id string) (*catalog.InjectSpec, error)
+	AddAgent(in catalog.InjectSpec, createdBy, missionID string, autoApproved bool) (*catalog.InjectSpec, error)
+	RevokeMissionInjects(missionID string) []string
+	RemoveAgent(id string) error
+}
+
+// autonomousStore persists mission-generated injects (satisfied by *storage.Store).
+type autonomousStore interface {
+	InsertCatalogInject(ctx context.Context, c *storage.CatalogInject) error
+	DeleteCatalogInject(ctx context.Context, id string) error
+	RevokeMissionInjects(ctx context.Context, missionID string) (int, error)
+}
+
 // Auditor records audit entries.
 type Auditor interface {
 	Log(ctx context.Context, entityType, entityID, action, actor string, payload map[string]any) (*auditlog.Entry, error)
@@ -112,14 +128,20 @@ type Options struct {
 	Frontier    Frontier
 	FrontierTop int
 	Now         func() time.Time
+	// Autonomous gates autonomous missions and generated command injects.
+	Autonomous config.AutonomousConfig
+	// CommandContractID is the UUID of the parametrized command contract in
+	// ThreatOps/OpenAEV used to run generated injects.
+	CommandContractID string
 }
 
 // StartRequest asks for a mission.
 type StartRequest struct {
 	Goal       string
-	TargetHost string
+	TargetHost string // optional in autonomous mode: empty = any canary host
 	Mode       string // measure|execute
 	DryRun     bool
+	Autonomous bool
 	Budget     Budget
 	Actor      orchestrator.Actor
 }
@@ -179,6 +201,28 @@ func New(st Store, run Runner, cat Catalog, p Planner, au Auditor, opt Options) 
 	if opt.Now == nil {
 		opt.Now = func() time.Time { return time.Now().UTC() }
 	}
+	if opt.Autonomous.MaxGeneratedInjects == 0 {
+		opt.Autonomous.MaxGeneratedInjects = DefaultMaxGeneratedInjects
+	}
+	if opt.Autonomous.MaxGeneratedInjects < 1 || opt.Autonomous.MaxGeneratedInjects > HardMaxGeneratedInjects {
+		opt.Autonomous.MaxGeneratedInjects = DefaultMaxGeneratedInjects
+	}
+	if opt.Autonomous.MaxScriptBytes == 0 {
+		opt.Autonomous.MaxScriptBytes = DefaultMaxScriptBytes
+	}
+	if opt.Autonomous.MaxScriptBytes < 1 || opt.Autonomous.MaxScriptBytes > catalog.HardMaxAgentScriptBytes {
+		opt.Autonomous.MaxScriptBytes = DefaultMaxScriptBytes
+	}
+	if opt.Autonomous.MaxTimeoutSeconds == 0 {
+		opt.Autonomous.MaxTimeoutSeconds = DefaultMaxTimeoutSeconds
+	}
+	if opt.Autonomous.MaxTimeoutSeconds < 1 || opt.Autonomous.MaxTimeoutSeconds > catalog.HardMaxAgentTimeoutSeconds {
+		opt.Autonomous.MaxTimeoutSeconds = DefaultMaxTimeoutSeconds
+	}
+	if opt.Autonomous.AutoApprove && !opt.Autonomous.Enabled {
+		opt.Autonomous.AutoApprove = false
+	}
+	opt.CommandContractID = strings.TrimSpace(opt.CommandContractID)
 	base, stop := context.WithCancel(context.Background())
 	m := &Manager{st: st, run: run, cat: cat, planner: p, au: au, opt: opt, base: base, stop: stop,
 		cancels: map[uuid.UUID]context.CancelFunc{}, ctxs: map[uuid.UUID]context.Context{}, byHost: map[string]uuid.UUID{},
@@ -259,7 +303,12 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 }
 
 // NormalizeBudget applies defaults and rejects values above the hard limits.
-func NormalizeBudget(b Budget) (Budget, error) {
+// It is the non-autonomous validator (high blast radius is never allowed).
+func NormalizeBudget(b Budget) (Budget, error) { return normalizeBudget(b, false) }
+
+// normalizeBudget applies the defaults and hard limits. Only autonomous
+// missions may raise the blast ceiling to "high" (and only inside canaries).
+func normalizeBudget(b Budget, autonomous bool) (Budget, error) {
 	def := func(v *int, d int) {
 		if *v == 0 {
 			*v = d
@@ -271,6 +320,9 @@ func NormalizeBudget(b Budget) (Budget, error) {
 	def(&b.MaxRepeats, 1)
 	def(&b.MaxFailures, 2)
 	def(&b.MaxTokens, DefaultMaxTokens)
+	if b.MaxGeneratedInjects == 0 {
+		b.MaxGeneratedInjects = DefaultMaxGeneratedInjects
+	}
 	if b.MaxBlast == "" {
 		b.MaxBlast = "low"
 	}
@@ -289,7 +341,9 @@ func NormalizeBudget(b Budget) (Budget, error) {
 		return b, fmt.Errorf("%w: max_tokens must be 1000..%d", ErrInvalid, HardMaxTokens)
 	case math.IsNaN(b.MaxCostUSD) || math.IsInf(b.MaxCostUSD, 0) || b.MaxCostUSD < 0 || b.MaxCostUSD > HardMaxCostUSD:
 		return b, fmt.Errorf("%w: max_cost_usd must be 0..%d", ErrInvalid, HardMaxCostUSD)
-	case b.MaxBlast != "low" && b.MaxBlast != "medium":
+	case b.MaxGeneratedInjects < 1 || b.MaxGeneratedInjects > HardMaxGeneratedInjects:
+		return b, fmt.Errorf("%w: max_generated_injects must be 1..%d", ErrInvalid, HardMaxGeneratedInjects)
+	case b.MaxBlast != "low" && b.MaxBlast != "medium" && !(autonomous && b.MaxBlast == "high"):
 		return b, fmt.Errorf("%w: max_blast_radius must be low or medium (high is never autonomous)", ErrInvalid)
 	}
 	return b, nil
@@ -312,33 +366,53 @@ func inList(list []string, v string) bool {
 func (m *Manager) Start(ctx context.Context, req StartRequest) (*storage.Mission, error) {
 	const op = "agent.Start"
 	goal := strings.TrimSpace(req.Goal)
+	autonomous := req.Autonomous
+	if autonomous && !m.opt.Autonomous.Enabled {
+		return nil, fmt.Errorf("%s: %w: autonomous mode is disabled", op, ErrInvalid)
+	}
+	if autonomous {
+		if _, ok := m.cat.(AgentCatalog); !ok {
+			return nil, fmt.Errorf("%s: %w: catalog does not support autonomous mode", op, ErrInvalid)
+		}
+	}
+	goalMax := 500
+	if autonomous {
+		goalMax = MaxGoalAutonomous
+	}
 	switch {
 	case strings.TrimSpace(req.Actor.Username) == "":
 		return nil, fmt.Errorf("%s: %w: actor is required", op, ErrInvalid)
-	case goal == "" || len(goal) > 500:
-		return nil, fmt.Errorf("%s: %w: goal must be 1..500 characters", op, ErrInvalid)
+	case goal == "" || len(goal) > goalMax:
+		return nil, fmt.Errorf("%s: %w: goal must be 1..%d characters", op, ErrInvalid, goalMax)
 	case req.Mode != orchestrator.ModeMeasure && req.Mode != orchestrator.ModeExecute:
 		return nil, fmt.Errorf("%s: %w: mode must be measure or execute", op, ErrInvalid)
-	case !inList(m.opt.Scope.CanaryHosts, req.TargetHost):
+	case !autonomous && !inList(m.opt.Scope.CanaryHosts, req.TargetHost):
+		return nil, fmt.Errorf("%s: %w: host %q is outside the canary scope", op, ErrInvalid, req.TargetHost)
+	case autonomous && strings.TrimSpace(req.TargetHost) != "" && !inList(m.opt.Scope.CanaryHosts, req.TargetHost):
 		return nil, fmt.Errorf("%s: %w: host %q is outside the canary scope", op, ErrInvalid, req.TargetHost)
 	}
-	b, err := NormalizeBudget(req.Budget)
+	b, err := normalizeBudget(req.Budget, autonomous)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	if autonomous && b.MaxGeneratedInjects > m.opt.Autonomous.MaxGeneratedInjects {
+		return nil, fmt.Errorf("%s: %w: max_generated_injects must be 1..%d (deployment limit)", op, ErrInvalid, m.opt.Autonomous.MaxGeneratedInjects)
 	}
 	host := strings.ToLower(strings.TrimSpace(req.TargetHost))
 
 	m.mu.Lock()
-	if _, busy := m.byHost[host]; busy {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("%s: %w", op, ErrBusy)
+	if host != "" {
+		if _, busy := m.byHost[host]; busy {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%s: %w", op, ErrBusy)
+		}
 	}
 	if len(m.cancels) >= m.opt.MaxMissions {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w: too many missions running", op, ErrBusy)
 	}
 	mis := &storage.Mission{Goal: goal, TargetHost: strings.TrimSpace(req.TargetHost), Mode: req.Mode, DryRun: req.DryRun,
-		Planner: m.planner.Name(), Budget: budgetMap(b), InitiatedBy: req.Actor.Username}
+		Autonomous: autonomous, Planner: m.planner.Name(), Budget: budgetMap(b), InitiatedBy: req.Actor.Username}
 	if err := m.st.InsertMission(ctx, mis); err != nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", op, err)
@@ -346,12 +420,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*storage.Mission
 	mctx, cancel := context.WithCancel(m.base)
 	m.cancels[mis.ID] = cancel
 	m.ctxs[mis.ID] = mctx
-	m.byHost[host] = mis.ID
+	if host != "" {
+		m.byHost[host] = mis.ID
+	}
 	m.mu.Unlock()
 
 	m.audit(ctx, mis.ID, "mission_started", req.Actor.Username, map[string]any{
 		"goal": goal, "target_host": mis.TargetHost, "mode": mis.Mode, "dry_run": mis.DryRun,
-		"planner": mis.Planner, "budget": mis.Budget})
+		"autonomous": mis.Autonomous, "planner": mis.Planner, "budget": mis.Budget})
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -360,7 +436,9 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*storage.Mission
 		m.mu.Lock()
 		delete(m.cancels, mis.ID)
 		delete(m.ctxs, mis.ID)
-		delete(m.byHost, host)
+		if host != "" {
+			delete(m.byHost, host)
+		}
 		m.mu.Unlock()
 	}()
 	return mis, nil
@@ -382,6 +460,9 @@ func (m *Manager) Abort(ctx context.Context, id uuid.UUID, actor orchestrator.Ac
 	m.mu.Lock()
 	cancel, ok := m.cancels[id]
 	m.mu.Unlock()
+	// Kill switch: revoke generated injects right away, even if the loop still
+	// has a step in flight. The loop revokes again on its finish path.
+	m.revokeMissionInjects(ctx, id)
 	if ok {
 		cancel() // the loop records "aborted" and aborts its campaign
 		return nil
@@ -416,6 +497,7 @@ func (m *Manager) RecoverOrphans(ctx context.Context) (int, error) {
 			// An intent in flight when the process died is closed, never re-run:
 			// whether its campaign fired is unknown, and a fire is never retried.
 			m.closeIntents(ctx, mis.ID, "orphaned: process restarted")
+			m.revokeMissionInjects(ctx, mis.ID)
 		}
 	}
 	return n, nil
@@ -433,11 +515,34 @@ func (m *Manager) closeIntents(ctx context.Context, id uuid.UUID, reason string)
 func budgetMap(b Budget) map[string]any {
 	out := map[string]any{"max_steps": b.MaxSteps, "max_duration_seconds": b.MaxDurationSecs,
 		"max_planner_calls": b.MaxPlannerCalls, "max_repeats_per_inject": b.MaxRepeats,
-		"max_consecutive_failures": b.MaxFailures, "max_blast_radius": b.MaxBlast, "max_tokens": b.MaxTokens}
+		"max_consecutive_failures": b.MaxFailures, "max_blast_radius": b.MaxBlast, "max_tokens": b.MaxTokens,
+		"max_generated_injects": b.MaxGeneratedInjects}
 	if b.MaxCostUSD > 0 {
 		out["max_cost_usd"] = b.MaxCostUSD
 	}
 	return out
+}
+
+// revokeMissionInjects removes autonomous approval from every inject
+// generated by the mission (catalog and database). Idempotent; the records
+// remain in the catalog for human review. Failures are logged, never fatal.
+func (m *Manager) revokeMissionInjects(ctx context.Context, id uuid.UUID) {
+	var ids []string
+	if ac, ok := m.cat.(AgentCatalog); ok {
+		ids = ac.RevokeMissionInjects(id.String())
+	}
+	dbN := 0
+	if as, ok := m.st.(autonomousStore); ok {
+		n, err := as.RevokeMissionInjects(ctx, id.String())
+		if err != nil {
+			slog.WarnContext(ctx, "agent: revoke mission injects in store", "mission", id, "err", err)
+		} else {
+			dbN = n
+		}
+	}
+	if len(ids) > 0 || dbN > 0 {
+		m.audit(ctx, id, "mission_injects_revoked", "agent", map[string]any{"count": max(len(ids), dbN), "inject_ids": ids})
+	}
 }
 
 func (m *Manager) audit(ctx context.Context, id uuid.UUID, action, actor string, payload map[string]any) {

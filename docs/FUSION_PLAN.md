@@ -3,6 +3,8 @@
 > Documento de planejamento. Baseado na leitura dos repositórios públicos **BaaRai/ARTEX** e
 > **OpenAEV-Platform/openaev** (clones rasos, só leitura, nada foi executado) e no estado atual do CyclOps.
 > Onde algo é inferência minha e não está escrito nos repositórios, está marcado como **(inferência)**.
+>
+> **Nota:** o modo autônomo opt-in com execução real via ThreatOps (geração de injects/comandos pelo LLM) está planejado separadamente em [`AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md).
 
 ## 1. Resumo em 30 segundos
 

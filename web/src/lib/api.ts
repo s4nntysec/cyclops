@@ -1,5 +1,5 @@
 import type {
-  Approval, Contract, AuditEntry, CampaignDetail, Campaign, ChainResult, CoverageGap, CoverageResponse, Health, RetestsResponse, Inject, Page,
+  Approval, Contract, AuditEntry, CampaignDetail, Campaign, ChainResult, CoverageGap, CoverageResponse, Health, LLMSettings, LLMTestResult, RetestsResponse, Inject, Page,
   Mission, MissionBudget, MissionGraph, MissionStep, Scope, Settings, SigmaRule, Suggestion, Summary, Tactic, TrendPoint, User,
 } from './types'
 
@@ -51,7 +51,7 @@ export interface CreateInject {
   expected_event_ids: string[]; detection_window_seconds: number; blast_radius: 'low' | 'medium'; injector_contract_id: string; platform: string
 }
 export interface StartMission {
-  goal: string; target_host: string; mode: 'execute' | 'measure'; dry_run: boolean; budget: Partial<MissionBudget>
+  goal: string; target_host: string; mode: 'execute' | 'measure'; dry_run: boolean; autonomous?: boolean; budget: Partial<MissionBudget>
 }
 
 export const api = {
@@ -68,7 +68,7 @@ export const api = {
   },
   missions: {
     list: () => apiFetch<{ items: Mission[] }>('/missions'),
-    get: (id: string) => apiFetch<{ mission: Mission; steps: MissionStep[] }>(`/missions/${encodeURIComponent(id)}`),
+    get: (id: string) => apiFetch<{ mission: Mission; steps: MissionStep[]; injects?: Inject[] }>(`/missions/${encodeURIComponent(id)}`),
     graph: (id: string) => apiFetch<MissionGraph>(`/missions/${encodeURIComponent(id)}/graph`),
     start: (b: StartMission) => post<{ mission_id: string; status: string }>('/missions', b),
     abort: (id: string) => apiFetch<{ status: string }>(`/missions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -117,5 +117,10 @@ export const api = {
   settings: {
     get: () => apiFetch<Settings>('/settings'),
     health: () => apiFetch<Health>('/settings/healthcheck'),
+    llm: () => apiFetch<LLMSettings>('/settings/llm'),
+    saveLLM: (b: { base_url: string; model: string; api_key?: string; timeout_seconds: number }) =>
+      apiFetch<LLMSettings>('/settings/llm', { method: 'PUT', body: JSON.stringify(b) }),
+    testLLM: (b: { base_url?: string; model?: string; api_key?: string; timeout_seconds?: number }) =>
+      post<LLMTestResult>('/settings/llm/test', b),
   },
 }

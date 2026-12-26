@@ -133,7 +133,7 @@ func (m *Manager) execIntent(in *storage.Intent) {
 		return
 	}
 	actor := orchestrator.Actor{Username: "agent:" + mis.ID.String()[:8], Role: "operator"}
-	rec := m.runStep(ctx, mis, actor, in.Seq, Candidate{ID: in.InjectID, TechniqueID: in.TechniqueID}, in.Rationale, in.ID)
+	rec := m.runStep(ctx, mis, actor, in.Seq, Candidate{ID: in.InjectID, TechniqueID: in.TechniqueID}, in.TargetHost, in.Rationale, in.ID)
 	status := "done"
 	switch {
 	case rec.Outcome == outcomeThrottled:

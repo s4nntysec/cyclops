@@ -130,7 +130,7 @@ func TestListInjectsUsesBearer(t *testing.T) {
 
 func TestFireCreatesThenLaunchesOnceAgainstResolvedAsset(t *testing.T) {
 	f, c := newFake(t, 3)
-	res, err := c.FireInject(context.Background(), "psh", "CANARY-01", nil, "camp1", false)
+	res, err := c.FireInject(context.Background(), "psh", "CANARY-01", nil, "camp1", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestFireCreatesThenLaunchesOnceAgainstResolvedAsset(t *testing.T) {
 		t.Errorf("reqs = %v", f.reqs)
 	}
 	// Firing the same campaign twice is refused locally.
-	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "camp1", false); err == nil {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "camp1", false, nil); err == nil {
 		t.Error("double fire accepted")
 	}
 	if f.calls("POST "+pathAtomic) != 1 {
@@ -164,7 +164,7 @@ func TestScopeIsEnforcedBeforeAnyRequest(t *testing.T) {
 		host string
 		user *string
 	}{{"dc01", nil}, {"", nil}, {"canary-01", str("admin")}, {"canary-01 ", str("")}} {
-		_, err := c.FireInject(context.Background(), "psh", tc.host, tc.user, "c", false)
+		_, err := c.FireInject(context.Background(), "psh", tc.host, tc.user, "c", false, nil)
 		if tc.host == "canary-01 " && tc.user != nil && *tc.user == "" {
 			if !errors.Is(err, ErrOutOfScope) {
 				t.Errorf("empty user accepted: %v", err)
@@ -182,7 +182,7 @@ func TestScopeIsEnforcedBeforeAnyRequest(t *testing.T) {
 
 func TestDryRunSendsNothing(t *testing.T) {
 	f, c := newFake(t, 0)
-	res, err := c.FireInject(context.Background(), "unmapped", "canary-01", nil, "c", true)
+	res, err := c.FireInject(context.Background(), "unmapped", "canary-01", nil, "c", true, nil)
 	if err != nil || !res.DryRun || res.Status != StatusCompleted {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -193,11 +193,11 @@ func TestDryRunSendsNothing(t *testing.T) {
 
 func TestMissingContractAbortsBeforeNetwork(t *testing.T) {
 	f, c := newFake(t, 0)
-	if _, err := c.FireInject(context.Background(), "unmapped", "canary-01", nil, "c", false); !errors.Is(err, ErrNoContract) {
+	if _, err := c.FireInject(context.Background(), "unmapped", "canary-01", nil, "c", false, nil); !errors.Is(err, ErrNoContract) {
 		t.Errorf("err = %v", err)
 	}
 	noResolver := New(config.OpenAEVConfig{BaseURL: "http://127.0.0.1:1"}, testScope)
-	if _, err := noResolver.FireInject(context.Background(), "psh", "canary-01", nil, "c", false); !errors.Is(err, ErrNoContract) {
+	if _, err := noResolver.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil); !errors.Is(err, ErrNoContract) {
 		t.Errorf("err = %v", err)
 	}
 	if len(f.reqs) != 0 {
@@ -210,11 +210,11 @@ func TestAmbiguousOrMissingAssetAborts(t *testing.T) {
 	f.with(func() {
 		f.endpoints = append(f.endpoints, map[string]any{"asset_id": "A9", "asset_name": "x", "endpoint_hostname": "canary-01"})
 	})
-	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false); !errors.Is(err, ErrAssetNotFound) {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil); !errors.Is(err, ErrAssetNotFound) {
 		t.Errorf("ambiguous: %v", err)
 	}
 	f.with(func() { f.endpoints = nil })
-	if _, err := c.FireInject(context.Background(), "psh", "canary-02", nil, "c2", false); !errors.Is(err, ErrAssetNotFound) {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-02", nil, "c2", false, nil); !errors.Is(err, ErrAssetNotFound) {
 		t.Errorf("missing: %v", err)
 	}
 	if f.calls("POST /api/atomic-testings") != 0 {
@@ -225,7 +225,7 @@ func TestAmbiguousOrMissingAssetAborts(t *testing.T) {
 func TestWritesAreNeverRetried(t *testing.T) {
 	f, c := newFake(t, 3)
 	f.with(func() { f.createCode = 500 })
-	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false); err == nil {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil); err == nil {
 		t.Fatal("create 500 accepted")
 	}
 	if f.calls("POST "+pathAtomic) != 1 || f.calls("POST /api/atomic-testings/AT1/launch") != 0 {
@@ -233,7 +233,7 @@ func TestWritesAreNeverRetried(t *testing.T) {
 	}
 	f2, c2 := newFake(t, 3)
 	f2.with(func() { f2.launchCode = 502 })
-	_, err := c2.FireInject(context.Background(), "psh", "canary-01", nil, "c", false)
+	_, err := c2.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil)
 	if err == nil || !strings.Contains(err.Error(), "AT1") {
 		t.Errorf("err = %v", err)
 	}
@@ -250,7 +250,7 @@ func TestStatusMappingAndWait(t *testing.T) {
 	if _, err := c.GetCampaignStatus(context.Background(), "unknown"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false); err != nil {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.with(func() { f.statuses = []any{nil, "QUEUING", "EXECUTING", "EXECUTED"} })
@@ -275,7 +275,7 @@ func TestStatusMappingAndWait(t *testing.T) {
 
 func TestWaitTimeoutAndCancel(t *testing.T) {
 	f, c := newFake(t, 0)
-	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false); err != nil {
+	if _, err := c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	many := make([]any, 5000)
@@ -300,7 +300,7 @@ func TestWaitTimeoutAndCancel(t *testing.T) {
 func TestReadsRetryOn5xx(t *testing.T) {
 	f, c := newFake(t, 2)
 	f.with(func() { f.getCode = 503 })
-	_, _ = c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false)
+	_, _ = c.FireInject(context.Background(), "psh", "canary-01", nil, "c", false, nil)
 	_, _ = c.GetCampaignStatus(context.Background(), "c")
 	if n := f.calls("GET /api/atomic-testings/AT1"); n != 3 {
 		t.Errorf("attempts = %d", n)
@@ -320,13 +320,13 @@ func TestAuthAndInvalidBaseURL(t *testing.T) {
 	if _, err := bad.ListInjects(context.Background()); err == nil {
 		t.Error("bad url accepted")
 	}
-	if _, err := bad.FireInject(context.Background(), "a", "canary-01", nil, "c", false); err == nil {
+	if _, err := bad.FireInject(context.Background(), "a", "canary-01", nil, "c", false, nil); err == nil {
 		t.Error("bad url accepted")
 	}
 	if _, err := bad.GetCampaignStatus(context.Background(), "c"); err == nil {
 		t.Error("bad url accepted")
 	}
-	if _, err := c.FireInject(context.Background(), "", "canary-01", nil, "c", false); err == nil {
+	if _, err := c.FireInject(context.Background(), "", "canary-01", nil, "c", false, nil); err == nil {
 		t.Error("empty id accepted")
 	}
 }

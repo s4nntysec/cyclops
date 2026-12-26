@@ -10,7 +10,12 @@ const alertVariants = cva(
       variant: {
         default: "bg-background text-foreground",
         destructive:
-          "border-destructive/50 text-destructive dark:border-destructive [&>svg]:text-destructive",
+          "border-red-500/40 bg-red-500/5 text-red-400 [&>svg]:text-red-400",
+        success:
+          "border-emerald-500/40 bg-emerald-500/5 text-emerald-400 [&>svg]:text-emerald-400",
+        warning:
+          "border-amber-500/40 bg-amber-500/5 text-amber-400 [&>svg]:text-amber-400",
+        info: "border-primary/40 bg-primary/5 text-[hsl(var(--brand-bright))] [&>svg]:text-[hsl(var(--brand-bright))]",
       },
     },
     defaultVariants: {

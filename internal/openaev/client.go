@@ -38,6 +38,7 @@ const (
 	pathAtomic     = "/api/atomic-testings"
 	pathAtomicOne  = "/api/atomic-testings/%s"
 	pathLaunch     = "/api/atomic-testings/%s/launch"
+	pathCancel     = "/api/atomic-testings/%s/cancel"
 	defaultTimeout = 30 * time.Second
 	maxErrBody     = 200
 )
@@ -205,7 +206,7 @@ func (c *Client) HostPlatform(ctx context.Context, host string) (string, error) 
 // create and launch are sent once each; a launch failure is returned with the
 // atomic testing id so a human can inspect it, and is never retried.
 func (c *Client) FireInject(ctx context.Context, injectID, targetHost string,
-	targetUser *string, campaignID string, dryRun bool) (*InjectResult, error) {
+	targetUser *string, campaignID string, dryRun bool, content *InjectContent) (*InjectResult, error) {
 	const op = "openaev.FireInject"
 	if c.baseErr != nil {
 		return nil, c.baseErr
@@ -215,6 +216,19 @@ func (c *Client) FireInject(ctx context.Context, injectID, targetHost string,
 	}
 	if err := c.checkScope(targetHost, targetUser); err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	var injectContent map[string]any
+	if content != nil {
+		if strings.TrimSpace(content.Interpreter) == "" || strings.TrimSpace(content.Command) == "" {
+			return nil, fmt.Errorf("%s: command inject content requires interpreter and command", op)
+		}
+		b, merr := json.Marshal(content)
+		if merr != nil {
+			return nil, fmt.Errorf("%s: encode inject content: %w", op, merr)
+		}
+		if jerr := json.Unmarshal(b, &injectContent); jerr != nil {
+			return nil, fmt.Errorf("%s: encode inject content: %w", op, jerr)
+		}
 	}
 	if dryRun {
 		return &InjectResult{CampaignID: campaignID, InjectID: injectID, Status: StatusCompleted,
@@ -242,11 +256,15 @@ func (c *Client) FireInject(ctx context.Context, injectID, targetHost string,
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 
+	bodyContent := map[string]any{}
+	if content != nil {
+		bodyContent = injectContent
+	}
 	input := map[string]any{
 		"inject_title":             "CyclOps " + campaignID,
 		"inject_description":       "Created by CyclOps campaign " + campaignID + " (approved canary simulation)",
 		"inject_injector_contract": contractID,
-		"inject_content":           map[string]any{},
+		"inject_content":           bodyContent,
 		"inject_assets":            []string{assetID},
 		"inject_asset_groups":      []string{},
 		"inject_teams":             []string{},
@@ -274,6 +292,26 @@ func (c *Client) FireInject(ctx context.Context, injectID, targetHost string,
 	}
 	return &InjectResult{CampaignID: campaignID, InjectID: injectID, TargetHost: targetHost,
 		Status: StatusQueued, Raw: map[string]any{"atomic_testing_id": created.ID}}, nil
+}
+
+// CancelAtomic best-effort cancels the atomic testing created for campaignID.
+// Unknown campaigns (nothing fired by this process) return ErrNotFound.
+func (c *Client) CancelAtomic(ctx context.Context, campaignID string) error {
+	const op = "openaev.CancelAtomic"
+	if c.baseErr != nil {
+		return c.baseErr
+	}
+	c.mu.Lock()
+	id, ok := c.atomics[campaignID]
+	c.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%s: %w: no atomic testing for campaign", op, ErrNotFound)
+	}
+	resp, err := c.write.R().SetContext(ctx).Post(fmt.Sprintf(pathCancel, url.PathEscape(id)))
+	if err := checkResp(op, resp, err); err != nil {
+		return err
+	}
+	return nil
 }
 
 // GetCampaignStatus returns the current state of the atomic testing that

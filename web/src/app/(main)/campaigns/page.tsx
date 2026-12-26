@@ -4,15 +4,21 @@ import { Suspense, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Button, EmptyState, ErrorBox, Loading, PageHeader } from '@/components/ui'
+import { PageHeader } from '@/components/page-header'
+import { EmptyState, LoadingState } from '@/components/states'
+import { ErrorAlert } from '@/components/error-alert'
 import { StatusBadge, VerdictBadge } from '@/components/campaign-status'
 import { dt } from '@/lib/format'
 import { useT } from '@/components/providers'
 
 const STATUSES = ['planned', 'running', 'completed', 'aborted', 'error']
 const PAGE = 20
+const ALL = '__all__'
 
 function Campaigns() {
   const t = useT()
@@ -29,33 +35,87 @@ function Campaigns() {
   const abort = useMutation({ mutationFn: (id: string) => api.campaigns.abort(id), onSuccess: () => qc.invalidateQueries({ queryKey: ['campaigns'] }) })
 
   return (
-    <div>
-      <PageHeader title={t('nav.campaigns')}><Link href="/campaigns/new/"><Button>{t('campaigns.new')}</Button></Link></PageHeader>
-      <div className="mb-3 flex flex-wrap gap-3">
-        <select aria-label={t('col.status')} value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0) }}>
-          <option value="">{t('common.allStatuses')}</option>{STATUSES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}</select>
-        <Input aria-label={t('col.technique')} placeholder="T1059.001" value={tech} onChange={(e) => { setTech(e.target.value.trim()); setOffset(0) }} />
-        {!validTech && <span className="self-center text-xs text-red-400">{t('campaigns.techHint')}</span>}
+    <div className="space-y-4">
+      <PageHeader title={t('nav.campaigns')}>
+        <Button asChild size="sm"><Link href="/campaigns/new/">{t('campaigns.new')}</Link></Button>
+      </PageHeader>
+      <div className="flex flex-wrap items-center gap-3">
+        <Select value={status || ALL} onValueChange={(v) => { setStatus(v === ALL ? '' : v); setOffset(0) }}>
+          <SelectTrigger className="w-[180px]" aria-label={t('col.status')}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>{t('common.allStatuses')}</SelectItem>
+            {STATUSES.map((s) => <SelectItem key={s} value={s}>{t(`status.${s}`)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Input
+          aria-label={t('col.technique')}
+          placeholder="T1059.001"
+          value={tech}
+          onChange={(e) => { setTech(e.target.value.trim()); setOffset(0) }}
+          className="w-48"
+        />
+        {!validTech && <span className="text-xs text-red-400">{t('campaigns.techHint')}</span>}
       </div>
-      <ErrorBox error={q.error ?? abort.error} />
-      {q.isLoading ? <Loading /> : q.data && q.data.items.length === 0 ? <EmptyState title={t('campaigns.empty')} /> : (
+      <ErrorAlert error={q.error ?? abort.error} />
+      {q.isLoading ? <LoadingState /> : q.data && q.data.items.length === 0 ? <EmptyState title={t('campaigns.empty')} /> : (
         <>
-          <Table><TableHeader><TableRow><TableHead>{t('col.technique')}</TableHead><TableHead>{t('col.inject')}</TableHead><TableHead>{t('col.host')}</TableHead><TableHead>{t('col.mode')}</TableHead><TableHead>{t('col.status')}</TableHead><TableHead>{t('col.verdict')}</TableHead><TableHead>{t('col.by')}</TableHead><TableHead>{t('col.created')}</TableHead><TableHead /></TableRow></TableHeader>
-            <TableBody>{q.data?.items.map((c) => (
-              <TableRow key={c.id}>
-                <TableCell><Link href={`/campaigns/detail/?id=${c.id}`}>{c.technique_id}</Link></TableCell><TableCell>{c.inject_id}</TableCell><TableCell>{c.target_host}</TableCell><TableCell>{c.mode}</TableCell>
-                <TableCell><StatusBadge status={c.status} /></TableCell><TableCell><VerdictBadge verdict={c.verdict} /></TableCell><TableCell>{c.initiated_by}</TableCell><TableCell>{dt(c.created_at)}</TableCell>
-                <TableCell>{(c.status === 'running' || c.status === 'planned') && (
-                  <Button variant="danger" disabled={abort.isPending} onClick={() => confirm(t('campaigns.abortConfirm', { host: c.target_host })) && abort.mutate(c.id)}>{t('common.abort')}</Button>)}</TableCell>
-              </TableRow>))}</TableBody></Table>
-          <div className="mt-3 flex items-center justify-between text-sm text-muted-foreground">
+          <Card>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-6">{t('col.technique')}</TableHead>
+                    <TableHead>{t('col.inject')}</TableHead>
+                    <TableHead>{t('col.host')}</TableHead>
+                    <TableHead>{t('col.mode')}</TableHead>
+                    <TableHead>{t('col.status')}</TableHead>
+                    <TableHead>{t('col.verdict')}</TableHead>
+                    <TableHead>{t('col.by')}</TableHead>
+                    <TableHead>{t('col.created')}</TableHead>
+                    <TableHead className="pr-6" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {q.data?.items.map((c) => (
+                    <TableRow key={c.id}>
+                      <TableCell className="pl-6">
+                        <Link href={`/campaigns/detail/?id=${c.id}`} className="font-medium underline-offset-4 hover:underline">{c.technique_id}</Link>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{c.inject_id}</TableCell>
+                      <TableCell className="font-mono text-xs">{c.target_host}</TableCell>
+                      <TableCell>{c.mode}</TableCell>
+                      <TableCell><StatusBadge status={c.status} /></TableCell>
+                      <TableCell><VerdictBadge verdict={c.verdict} /></TableCell>
+                      <TableCell>{c.initiated_by}</TableCell>
+                      <TableCell className="text-muted-foreground">{dt(c.created_at)}</TableCell>
+                      <TableCell className="pr-6">
+                        {(c.status === 'running' || c.status === 'planned') && (
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            disabled={abort.isPending}
+                            onClick={() => confirm(t('campaigns.abortConfirm', { host: c.target_host })) && abort.mutate(c.id)}
+                          >
+                            {t('common.abort')}
+                          </Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+          <div className="flex items-center justify-between text-sm text-muted-foreground">
             <span>{t('common.totalN', { n: q.data?.total ?? 0 })}</span>
-            <span className="flex gap-2"><Button variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>{t('common.previous')}</Button>
-              <Button variant="ghost" disabled={offset + PAGE >= (q.data?.total ?? 0)} onClick={() => setOffset(offset + PAGE)}>{t('common.next')}</Button></span>
+            <span className="flex gap-2">
+              <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>{t('common.previous')}</Button>
+              <Button variant="outline" size="sm" disabled={offset + PAGE >= (q.data?.total ?? 0)} onClick={() => setOffset(offset + PAGE)}>{t('common.next')}</Button>
+            </span>
           </div>
         </>
       )}
     </div>
   )
 }
-export default function Page() { return <Suspense fallback={<Loading />}><Campaigns /></Suspense> }
+export default function Page() { return <Suspense fallback={<LoadingState />}><Campaigns /></Suspense> }

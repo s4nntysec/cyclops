@@ -128,19 +128,38 @@ func (a *api) approveInject(approve bool) http.HandlerFunc {
 		if !approve {
 			action = "inject_revoked"
 		}
-		a.audit(r, "inject", id, action, nil)
+		payload := map[string]any{"source": got.Source}
+		if got.MissionID != "" {
+			payload["mission_id"] = got.MissionID
+		}
+		a.audit(r, "inject", id, action, payload)
 		server.WriteJSON(w, http.StatusOK, toInject(*got))
 	}
 }
 
 func (a *api) deleteInject(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	switch err := a.Catalog.RemoveCustom(id); {
+	spec, gerr := a.Catalog.Get(id)
+	if gerr != nil {
+		server.WriteError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var err error
+	switch spec.Source {
+	case catalog.SourceCustom:
+		err = a.Catalog.RemoveCustom(id)
+	case catalog.SourceAgent:
+		err = a.Catalog.RemoveAgent(id)
+	default:
+		server.WriteError(w, http.StatusConflict, "only custom or agent-generated injects can be deleted")
+		return
+	}
+	switch {
 	case errors.Is(err, catalog.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not found")
 		return
 	case errors.Is(err, catalog.ErrNotCustom):
-		server.WriteError(w, http.StatusConflict, "only custom injects can be deleted")
+		server.WriteError(w, http.StatusConflict, "only custom or agent-generated injects can be deleted")
 		return
 	case err != nil:
 		fail(w, r, err)
@@ -150,7 +169,11 @@ func (a *api) deleteInject(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	a.audit(r, "inject", id, "inject_deleted", nil)
+	payload := map[string]any{"source": spec.Source}
+	if spec.MissionID != "" {
+		payload["mission_id"] = spec.MissionID
+	}
+	a.audit(r, "inject", id, "inject_deleted", payload)
 	w.WriteHeader(http.StatusNoContent)
 }
 

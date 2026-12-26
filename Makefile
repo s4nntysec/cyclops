@@ -1,4 +1,4 @@
-.PHONY: build build-web test test-go test-web test-load lint-go dev-web sbom docker-build docker-up
+.PHONY: build build-web test test-go test-web test-load lint-go dev-web sbom docker-build docker-up lab-up lab-down lab-demo
 
 build-web:
 	cd web && npm ci && npm run build && touch out/.gitkeep   # keeps the Go embed directory non-empty
@@ -39,3 +39,13 @@ docker-build:
 # Needs a .env file (see .env.example): secrets have no defaults on purpose.
 docker-up:
 	docker compose up -d --build
+
+# Simulated lab (OpenAEV + FortiSIEM in-memory simulator + local PostgreSQL); no Docker required.
+lab-up:
+	./lab/up.sh
+
+lab-down:
+	./lab/down.sh
+
+lab-demo:
+	python3 lab/demo.py

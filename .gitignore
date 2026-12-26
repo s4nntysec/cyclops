@@ -7,3 +7,6 @@ web/.next/
 .env*
 coverage.out
 !.env.example
+
+# local lab runtime state
+.lab/

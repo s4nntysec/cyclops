@@ -19,15 +19,16 @@ import (
 // ---- fakes ----
 
 type fakeStore struct {
-	mu        sync.Mutex
-	missions  map[uuid.UUID]*storage.Mission
-	steps     []*storage.MissionStep
-	campaigns map[uuid.UUID]*storage.Campaign
-	gaps      map[uuid.UUID][]storage.Gap
-	intents   []*storage.Intent
-	intentErr error // injected failure for InsertIntent
-	usage     []storage.LLMUsage
-	lessons   []*storage.Lesson
+	mu             sync.Mutex
+	missions       map[uuid.UUID]*storage.Mission
+	steps          []*storage.MissionStep
+	campaigns      map[uuid.UUID]*storage.Campaign
+	gaps           map[uuid.UUID][]storage.Gap
+	intents        []*storage.Intent
+	intentErr      error // injected failure for InsertIntent
+	usage          []storage.LLMUsage
+	lessons        []*storage.Lesson
+	catalogInjects map[string]*storage.CatalogInject
 
 	// insertMissionHook, if set, runs at the start of InsertMission. A test uses
 	// it to park Start inside the insert while it still holds m.mu.
@@ -135,6 +136,35 @@ func (f *fakeStore) ListGapsByCampaign(_ context.Context, id uuid.UUID) ([]stora
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.gaps[id], nil
+}
+func (f *fakeStore) InsertCatalogInject(_ context.Context, c *storage.CatalogInject) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.catalogInjects == nil {
+		f.catalogInjects = map[string]*storage.CatalogInject{}
+	}
+	cp := *c
+	f.catalogInjects[cp.ID] = &cp
+	return nil
+}
+func (f *fakeStore) DeleteCatalogInject(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.catalogInjects, id)
+	return nil
+}
+func (f *fakeStore) RevokeMissionInjects(_ context.Context, missionID string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.catalogInjects {
+		if c.MissionID == missionID && c.Approved {
+			c.Approved = false
+			c.ApprovedBy = nil
+			n++
+		}
+	}
+	return n, nil
 }
 
 // fakeRunner finishes campaigns immediately with a scripted verdict per inject.

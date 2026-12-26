@@ -712,11 +712,11 @@ var _ auditlog.Store = (*Store)(nil)
 
 // ------------------------------------------------------------------ missions
 
-const missionCols = `id, goal, target_host, mode, dry_run, planner, status, stop_reason, budget, usage, initiated_by, created_at, updated_at`
+const missionCols = `id, goal, target_host, mode, dry_run, autonomous, planner, status, stop_reason, budget, usage, initiated_by, created_at, updated_at`
 
 func scanMission(r pgx.Row) (*Mission, error) {
 	var m Mission
-	if err := r.Scan(&m.ID, &m.Goal, &m.TargetHost, &m.Mode, &m.DryRun, &m.Planner, &m.Status,
+	if err := r.Scan(&m.ID, &m.Goal, &m.TargetHost, &m.Mode, &m.DryRun, &m.Autonomous, &m.Planner, &m.Status,
 		&m.StopReason, &m.Budget, &m.Usage, &m.InitiatedBy, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -729,9 +729,9 @@ func (s *Store) InsertMission(ctx context.Context, m *Mission) error {
 		m.Usage = map[string]any{}
 	}
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO missions (goal, target_host, mode, dry_run, planner, status, budget, usage, initiated_by)
-		VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8) RETURNING id, status, created_at, updated_at`,
-		m.Goal, m.TargetHost, m.Mode, m.DryRun, m.Planner, m.Budget, m.Usage, m.InitiatedBy,
+		INSERT INTO missions (goal, target_host, mode, dry_run, autonomous, planner, status, budget, usage, initiated_by)
+		VALUES ($1,$2,$3,$4,$5,$6,'running',$7,$8,$9) RETURNING id, status, created_at, updated_at`,
+		m.Goal, m.TargetHost, m.Mode, m.DryRun, m.Autonomous, m.Planner, m.Budget, m.Usage, m.InitiatedBy,
 	).Scan(&m.ID, &m.Status, &m.CreatedAt, &m.UpdatedAt)
 	return mapErr("storage.InsertMission", err)
 }
@@ -845,40 +845,68 @@ func (s *Store) ListRunningMissions(ctx context.Context) ([]Mission, error) {
 
 // ------------------------------------------------------------ catalog injects
 
-// InsertCatalogInject stores a new (unapproved) custom inject. A duplicate id
-// is reported as ErrNotPending-free generic error from the primary key.
+// InsertCatalogInject stores a custom or agent-generated inject. Custom injects
+// are created unapproved; agent injects carry source=agent, mission_id and
+// (when auto-approved) approved_by='autonomous-mode'. A duplicate id is reported
+// as a generic error from the primary key.
 func (s *Store) InsertCatalogInject(ctx context.Context, c *CatalogInject) error {
-	err := s.pool.QueryRow(ctx, `INSERT INTO catalog_injects (id, spec, created_by) VALUES ($1,$2,$3)
-		RETURNING approved, created_at`, c.ID, c.Spec, c.CreatedBy).Scan(&c.Approved, &c.CreatedAt)
+	if c.Source == "" {
+		c.Source = "custom"
+	}
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO catalog_injects (id, spec, source, mission_id, auto_approved, revoked_at,
+			interpreter, command, cleanup_command, timeout_seconds, created_by, approved_by, approved)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		RETURNING approved_by, approved, created_at`,
+		c.ID, c.Spec, c.Source, c.MissionID, c.AutoApproved, c.RevokedAt,
+		c.Interpreter, c.Command, c.CleanupCommand, c.TimeoutSeconds,
+		c.CreatedBy, c.ApprovedBy, c.Approved,
+	).Scan(&c.ApprovedBy, &c.Approved, &c.CreatedAt)
 	return mapErr("storage.InsertCatalogInject", err)
 }
 
-// ListCatalogInjects returns every custom inject, oldest first.
+const catalogInjectCols = `id, spec, source, mission_id, auto_approved, revoked_at,
+	interpreter, command, cleanup_command, timeout_seconds, created_by, approved_by, approved, created_at`
+
+func scanCatalogInject(r pgx.Row) (*CatalogInject, error) {
+	var c CatalogInject
+	if err := r.Scan(&c.ID, &c.Spec, &c.Source, &c.MissionID, &c.AutoApproved, &c.RevokedAt,
+		&c.Interpreter, &c.Command, &c.CleanupCommand, &c.TimeoutSeconds,
+		&c.CreatedBy, &c.ApprovedBy, &c.Approved, &c.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ListCatalogInjects returns every persisted custom or agent inject, oldest first.
 func (s *Store) ListCatalogInjects(ctx context.Context) ([]CatalogInject, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, spec, created_by, approved_by, approved, created_at FROM catalog_injects ORDER BY created_at, id`)
+	rows, err := s.pool.Query(ctx, `SELECT `+catalogInjectCols+` FROM catalog_injects ORDER BY created_at, id`)
 	if err != nil {
 		return nil, mapErr("storage.ListCatalogInjects", err)
 	}
 	defer rows.Close()
 	out := []CatalogInject{}
 	for rows.Next() {
-		var c CatalogInject
-		if err := rows.Scan(&c.ID, &c.Spec, &c.CreatedBy, &c.ApprovedBy, &c.Approved, &c.CreatedAt); err != nil {
+		c, err := scanCatalogInject(rows)
+		if err != nil {
 			return nil, mapErr("storage.ListCatalogInjects", err)
 		}
-		out = append(out, c)
+		out = append(out, *c)
 	}
 	return out, mapErr("storage.ListCatalogInjects", rows.Err())
 }
 
 // SetCatalogInjectApproval approves (by someone other than the creator, enforced
-// by a CHECK) or revokes a custom inject.
+// by a CHECK) or revokes a custom or agent inject. Revoking stamps revoked_at;
+// re-approving (only custom injects) clears it.
 func (s *Store) SetCatalogInjectApproval(ctx context.Context, id string, approved bool, by string) error {
 	var approver *string
 	if approved {
 		approver = &by
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE catalog_injects SET approved=$2, approved_by=$3 WHERE id=$1`, id, approved, approver)
+	tag, err := s.pool.Exec(ctx, `UPDATE catalog_injects
+		SET approved=$2, approved_by=$3, revoked_at = CASE WHEN $2 THEN NULL ELSE now() END
+		WHERE id=$1`, id, approved, approver)
 	if err != nil {
 		return mapErr("storage.SetCatalogInjectApproval", err)
 	}
@@ -886,6 +914,31 @@ func (s *Store) SetCatalogInjectApproval(ctx context.Context, id string, approve
 		return fmt.Errorf("storage.SetCatalogInjectApproval: %w", ErrNotFound)
 	}
 	return nil
+}
+
+// RevokeMissionInjects removes autonomous approval from every agent inject
+// generated by missionID and returns how many rows changed. The records stay
+// in the catalog for human review.
+func (s *Store) RevokeMissionInjects(ctx context.Context, missionID string) (int, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE catalog_injects
+		SET approved=false, approved_by=NULL, revoked_at=now()
+		WHERE source='agent' AND mission_id=$1 AND approved=true`, missionID)
+	if err != nil {
+		return 0, mapErr("storage.RevokeMissionInjects", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// RevokeAllAgentInjects revokes any still-approved agent inject. Called at
+// startup: autonomous auto-approval never survives a process restart.
+func (s *Store) RevokeAllAgentInjects(ctx context.Context) (int, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE catalog_injects
+		SET approved=false, approved_by=NULL, revoked_at=now()
+		WHERE source='agent' AND approved=true`)
+	if err != nil {
+		return 0, mapErr("storage.RevokeAllAgentInjects", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // DeleteCatalogInject removes a custom inject.
