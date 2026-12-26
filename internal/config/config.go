@@ -93,13 +93,13 @@ type DBConfig struct {
 // OpenAEVConfig holds connectivity settings for the OpenAEV ThreatOps platform
 // that executes the pre-approved simulation injects.
 type OpenAEVConfig struct {
-	BaseURL        string
-	APIKey         string // secret — never logged
-	TimeoutSeconds int
-	MaxRetries     int
+	BaseURL        string `json:"base_url" mapstructure:"base_url"`
+	APIKey         string `json:"api_key" mapstructure:"api_key"` // secret — never logged
+	TimeoutSeconds int    `json:"timeout_seconds" mapstructure:"timeout_seconds"`
+	MaxRetries     int    `json:"max_retries" mapstructure:"max_retries"`
 	// CommandContractID is the UUID of the parametrized command contract used
 	// by autonomous mode (inject_content with interpreter/command/cleanup).
-	CommandContractID string
+	CommandContractID string `json:"command_contract_id" mapstructure:"command_contract_id"`
 }
 
 // AutonomousConfig gates the autonomous purple-team mode. It is opt-in: the
@@ -142,27 +142,27 @@ type LLMConfig struct {
 // SIEMConfig holds connectivity settings for the FortiSIEM REST API used to
 // observe whether expected detection events fired.
 type SIEMConfig struct {
-	BaseURL        string
-	Username       string
-	Password       string // secret — never logged
-	TimeoutSeconds int
-	RateLimitRPS   float64
+	BaseURL        string  `json:"base_url" mapstructure:"base_url"`
+	Username       string  `json:"username" mapstructure:"username"`
+	Password       string  `json:"password" mapstructure:"password"` // secret — never logged
+	TimeoutSeconds int     `json:"timeout_seconds" mapstructure:"timeout_seconds"`
+	RateLimitRPS   float64 `json:"rate_limit_rps" mapstructure:"rate_limit_rps"`
 	// TLSPinSHA256 pins the server's leaf certificate (hex SHA-256, colons
 	// optional). Use it when the server does not send its intermediate CA and the
 	// root is not in the system store. The handshake still has to present that
 	// exact certificate; verification is replaced by the pin, never skipped.
-	TLSPinSHA256 string
+	TLSPinSHA256 string `json:"tls_pin_sha256" mapstructure:"tls_pin_sha256"`
 	// CAFile adds extra trusted CA certificates (PEM) to the system pool.
-	CAFile string
+	CAFile string `json:"ca_file" mapstructure:"ca_file"`
 }
 
 // ScopeConfig constrains every action to the pre-approved canary fleet. An
 // empty CanaryHosts list is rejected: CyclOps must never be able to target a
 // host that was not explicitly authorized.
 type ScopeConfig struct {
-	CanaryHosts          []string
-	CanaryUsers          []string
-	MaxEventsPerCampaign int
+	CanaryHosts          []string `json:"canary_hosts" mapstructure:"canary_hosts"`
+	CanaryUsers          []string `json:"canary_users" mapstructure:"canary_users"`
+	MaxEventsPerCampaign int      `json:"max_events_per_campaign" mapstructure:"max_events_per_campaign"`
 }
 
 // Load reads configuration from the optional file at configPath (pass "" to
@@ -170,6 +170,20 @@ type ScopeConfig struct {
 // Config. When validation fails, every problem is reported in a single joined
 // error rather than only the first one encountered.
 func Load(configPath string) (*Config, error) {
+	cfg, err := LoadUnvalidated(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadUnvalidated reads the deployment configuration without applying the
+// cross-field validation. It is used during startup so persisted settings can
+// be loaded from the database before the final configuration is validated.
+func LoadUnvalidated(configPath string) (*Config, error) {
 	v := viper.New()
 
 	v.SetDefault("server.port", defaultPort)
@@ -315,7 +329,7 @@ func Load(configPath string) (*Config, error) {
 		}}
 	}
 
-	if err := errors.Join(append(loadErrs, cfg.validate())...); err != nil {
+	if err := errors.Join(loadErrs...); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -487,6 +501,9 @@ func (c *Config) validate() error {
 
 	return errors.Join(errs...)
 }
+
+// Validate checks all required values and cross-field constraints.
+func (c *Config) Validate() error { return c.validate() }
 
 // csvSlice reads a string-slice value that may arrive either as a native list
 // (from a config file) or as a single comma-separated string (from an env

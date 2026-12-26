@@ -32,6 +32,13 @@ type LLMSettingsStore interface {
 	DeleteLLMSettings(ctx context.Context) error
 }
 
+// AppSettingsStore persists the SIEM, OpenAEV, and scope settings that are
+// loaded on the next application start.
+type AppSettingsStore interface {
+	GetAppSettings(ctx context.Context) (*storage.AppSettings, error)
+	SaveAppSettings(ctx context.Context, settings *storage.AppSettings) error
+}
+
 // PlannerSwapper swaps the mission planner at runtime (*agent.SwapPlanner).
 type PlannerSwapper interface {
 	Swap(p agent.Planner)

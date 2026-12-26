@@ -153,6 +153,8 @@ Principais variáveis:
 | `CYCLOPS_CANARY_HOSTS` | Sim | Hosts canário autorizados, separados por vírgula |
 | `CYCLOPS_CANARY_USERS` | Não | Usuários sintéticos permitidos nos injects |
 
+Administradores também podem editar OpenAEV, FortiSIEM e escopo canário em **Configurações**. Esses valores são persistidos em `app_settings`, substituem os valores do arquivo/ambiente e só entram em vigor após reiniciar o CyclOps. Segredos não são exibidos; deixe o campo em branco para manter o valor atual. A URL do banco e o segredo JWT continuam sendo configuração de implantação.
+
 Opções relevantes:
 
 - **Cobertura:** `CYCLOPS_COVERAGE_TTL_HOURS` (padrão 720), `CYCLOPS_COVERAGE_RETEST_HOURS` (padrão 24).
@@ -300,13 +302,13 @@ Grupos principais de endpoints:
 | Sigma | `GET /sigma`, `GET /sigma/{id}`, `POST /sigma/{id}/approve|reject|promote` |
 | Planejamento | `GET /plan`, `GET /plan/gaps`, `POST /plan/enqueue` |
 | LLM e lições | `GET /llm/usage`, `GET /lessons` |
-| Observabilidade | `GET /scoreboard`, `/scoreboard/tactics`, `/scoreboard/trend`, `GET /report`, `GET /audit`, `POST /audit/verify`, `GET /scope`, `GET /settings`, `GET /settings/healthcheck` |
+| Observabilidade e configurações | `GET /scoreboard`, `/scoreboard/tactics`, `/scoreboard/trend`, `GET /report`, `GET /audit`, `POST /audit/verify`, `GET /scope`, `GET/PUT /settings`, `GET /settings/healthcheck`, `GET/PUT /settings/llm`, `POST /settings/llm/test` |
 
 Regras de papel:
 
 - `operator`: cria campanhas/missões e injects, opera retestes.
 - `reviewer`: aprova/nega campanhas, revisa e promove regras Sigma, cria/revoga injects.
-- `admin`: acesso administrativo; configurações são somente leitura pela API/UI (alterações exigem mudança de deploy e restart).
+- `admin`: acesso administrativo; pode alterar conexões OpenAEV/FortiSIEM e escopo pela API/UI. As alterações são auditadas, persistidas no banco e exigem reinício; URL do banco e segredo JWT continuam somente na configuração de implantação.
 
 ---
 

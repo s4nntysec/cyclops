@@ -84,7 +84,10 @@ export interface CoverageGap {
 export interface Scope { canary_hosts: string[]; canary_users: string[] }
 export interface Settings {
   scope: { canary_hosts: string[]; canary_users: string[]; max_events_per_campaign: number }
-  openaev: { base_url: string; timeout_seconds: number; max_retries: number; api_key_configured: boolean; command_contract_configured?: boolean }
+  openaev: {
+    base_url: string; timeout_seconds: number; max_retries: number; api_key_configured: boolean
+    command_contract_id: string; command_contract_configured: boolean
+  }
   autonomous?: {
     enabled: boolean; auto_approve: boolean; max_generated_injects: number
     max_script_bytes: number; max_timeout_seconds: number; command_contract_configured: boolean
@@ -93,6 +96,19 @@ export interface Settings {
   server: { port: number; session_ttl_hours: number }
   llm?: { planner: string; source: string }
   read_only: boolean
+  updated_at?: string
+  updated_by?: string
+}
+
+export interface AppSettingsUpdate {
+  openaev: {
+    base_url: string; api_key?: string; timeout_seconds: number; max_retries: number
+    command_contract_id: string
+  }
+  siem: {
+    base_url: string; username: string; password?: string; timeout_seconds: number; rate_limit_rps: number
+  }
+  scope: { canary_hosts: string[]; canary_users: string[]; max_events_per_campaign: number }
 }
 
 export interface LLMSettings {

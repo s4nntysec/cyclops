@@ -107,6 +107,8 @@ type Deps struct {
 	// LLMSettings (optional) persists the runtime LLM planner configuration;
 	// the /settings/llm routes mount only when it and PlannerSwap are set.
 	LLMSettings LLMSettingsStore
+	// AppSettings (optional) persists deployment settings applied on restart.
+	AppSettings AppSettingsStore
 	// PlannerSwap (optional) hot-swaps the mission planner (*agent.SwapPlanner).
 	PlannerSwap PlannerSwapper
 	Config      *config.Config

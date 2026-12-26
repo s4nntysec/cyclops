@@ -250,35 +250,8 @@ func nonNil(s []string) []string {
 
 func (a *api) settingsRouter() http.Handler {
 	r := chi.NewRouter()
-	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		c := a.Config
-		out := map[string]any{
-			"scope":   map[string]any{"canary_hosts": c.Scope.CanaryHosts, "canary_users": c.Scope.CanaryUsers, "max_events_per_campaign": c.Scope.MaxEventsPerCampaign},
-			"openaev": map[string]any{"base_url": c.OpenAEV.BaseURL, "timeout_seconds": c.OpenAEV.TimeoutSeconds, "max_retries": c.OpenAEV.MaxRetries, "api_key_configured": c.OpenAEV.APIKey != "", "command_contract_configured": c.OpenAEV.CommandContractID != ""},
-			"autonomous": map[string]any{"enabled": c.Autonomous.Enabled, "auto_approve": c.Autonomous.AutoApprove,
-				"max_generated_injects": c.Autonomous.MaxGeneratedInjects, "max_script_bytes": c.Autonomous.MaxScriptBytes,
-				"max_timeout_seconds": c.Autonomous.MaxTimeoutSeconds, "command_contract_configured": c.OpenAEV.CommandContractID != ""},
-			"siem":      map[string]any{"base_url": c.SIEM.BaseURL, "username": c.SIEM.Username, "timeout_seconds": c.SIEM.TimeoutSeconds, "rate_limit_rps": c.SIEM.RateLimitRPS, "password_configured": c.SIEM.Password != ""},
-			"server":    map[string]any{"port": c.Server.Port, "session_ttl_hours": c.Server.SessionTTLHours},
-			"read_only": true,
-		}
-		if a.PlannerSwap != nil {
-			source := a.llmSource(nil)
-			if a.LLMSettings != nil {
-				if saved, err := a.LLMSettings.GetLLMSettings(r.Context()); err == nil && saved != nil {
-					source = "database"
-				}
-			}
-			out["llm"] = map[string]any{"planner": a.PlannerSwap.Current().Name(), "source": source}
-		}
-		server.WriteJSON(w, http.StatusOK, out)
-	})
-	// Scope, secrets and approval policy are the safety barriers; changing them
-	// from the web UI would let a stolen session widen what CyclOps may touch.
-	// They are changed in the deployment configuration and need a restart.
-	r.Put("/", func(w http.ResponseWriter, r *http.Request) {
-		server.WriteError(w, http.StatusNotImplemented, "settings are read-only; change the deployment configuration and restart")
-	})
+	r.Get("/", a.getAppSettings)
+	r.Put("/", a.putAppSettings)
 	r.Get("/healthcheck", func(w http.ResponseWriter, r *http.Request) {
 		type res struct {
 			OK    bool   `json:"ok"`

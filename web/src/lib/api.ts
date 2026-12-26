@@ -1,5 +1,5 @@
 import type {
-  Approval, Contract, AuditEntry, CampaignDetail, Campaign, ChainResult, CoverageGap, CoverageResponse, Health, LLMSettings, LLMTestResult, RetestsResponse, Inject, Page,
+  Approval, AppSettingsUpdate, Contract, AuditEntry, CampaignDetail, Campaign, ChainResult, CoverageGap, CoverageResponse, Health, LLMSettings, LLMTestResult, RetestsResponse, Inject, Page,
   Mission, MissionBudget, MissionGraph, MissionStep, Scope, Settings, SigmaRule, Suggestion, Summary, Tactic, TrendPoint, User,
 } from './types'
 
@@ -116,6 +116,8 @@ export const api = {
   },
   settings: {
     get: () => apiFetch<Settings>('/settings'),
+    save: (b: AppSettingsUpdate) =>
+      apiFetch<Settings>('/settings', { method: 'PUT', body: JSON.stringify(b) }),
     health: () => apiFetch<Health>('/settings/healthcheck'),
     llm: () => apiFetch<LLMSettings>('/settings/llm'),
     saveLLM: (b: { base_url: string; model: string; api_key?: string; timeout_seconds: number }) =>

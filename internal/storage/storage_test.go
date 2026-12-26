@@ -585,7 +585,12 @@ func TestMigrateURL(t *testing.T) {
 }
 
 func TestEmbeddedMigrationsPresent(t *testing.T) {
-	for _, f := range []string{"migrations/000001_init.up.sql", "migrations/000001_init.down.sql"} {
+	for _, f := range []string{
+		"migrations/000001_init.up.sql",
+		"migrations/000001_init.down.sql",
+		"migrations/000014_app_settings.up.sql",
+		"migrations/000014_app_settings.down.sql",
+	} {
 		if b, err := migrationsFS.ReadFile(f); err != nil || len(b) == 0 {
 			t.Errorf("%s missing from embed: %v", f, err)
 		}

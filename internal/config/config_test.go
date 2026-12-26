@@ -17,6 +17,25 @@ func setValidEnv(t *testing.T) {
 	t.Setenv("CYCLOPS_CANARY_HOSTS", "canary-01,canary-02")
 }
 
+func TestLoadUnvalidatedDefersRequiredConfigValidation(t *testing.T) {
+	for _, name := range []string{
+		"CYCLOPS_DB_URL", "CYCLOPS_OPENAEV_BASE_URL", "CYCLOPS_FORTISIEM_BASE_URL",
+		"CYCLOPS_SERVER_JWT_SECRET", "CYCLOPS_CANARY_HOSTS", "CYCLOPS_LLM_PROFILES",
+	} {
+		t.Setenv(name, "")
+	}
+	cfg, err := LoadUnvalidated("")
+	if err != nil {
+		t.Fatalf("LoadUnvalidated returned error: %v", err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate succeeded without the required deployment settings")
+	}
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load succeeded without the required deployment settings")
+	}
+}
+
 func TestLoadFromEnvVars(t *testing.T) {
 	setValidEnv(t)
 	t.Setenv("CYCLOPS_OPENAEV_API_KEY", "key-123")

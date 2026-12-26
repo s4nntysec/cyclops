@@ -16,6 +16,7 @@ import { LoadingState } from '@/components/states'
 import { ErrorAlert } from '@/components/error-alert'
 import { useUser } from '@/lib/user'
 import { useT } from '@/components/providers'
+import type { Settings } from '@/lib/types'
 
 function LLMSettingsCard() {
   const t = useT()
@@ -168,11 +169,76 @@ function LLMSettingsCard() {
   )
 }
 
+type SettingsDraft = {
+  openaev: {
+    base_url: string; api_key: string; timeout_seconds: number; max_retries: number; command_contract_id: string
+  }
+  siem: { base_url: string; username: string; password: string; timeout_seconds: number; rate_limit_rps: number }
+  scope: { canary_hosts: string; canary_users: string; max_events_per_campaign: number }
+}
+
+function settingsDraft(s: Settings): SettingsDraft {
+  return {
+    openaev: {
+      base_url: s.openaev.base_url, api_key: '', timeout_seconds: s.openaev.timeout_seconds,
+      max_retries: s.openaev.max_retries, command_contract_id: s.openaev.command_contract_id,
+    },
+    siem: {
+      base_url: s.siem.base_url, username: s.siem.username, password: '',
+      timeout_seconds: s.siem.timeout_seconds, rate_limit_rps: s.siem.rate_limit_rps,
+    },
+    scope: {
+      canary_hosts: s.scope.canary_hosts.join(', '), canary_users: s.scope.canary_users.join(', '),
+      max_events_per_campaign: s.scope.max_events_per_campaign,
+    },
+  }
+}
+
+function splitSettingsList(value: string) {
+  return value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean)
+}
+
 export default function Settings() {
   const t = useT()
   const user = useUser()
+  const qc = useQueryClient()
   const q = useQuery({ queryKey: ['settings'], queryFn: api.settings.get, enabled: user?.role === 'admin' })
   const health = useMutation({ mutationFn: api.settings.health })
+  const [draft, setDraft] = useState<SettingsDraft | null>(null)
+  const [restartNotice, setRestartNotice] = useState(false)
+
+  useEffect(() => {
+    if (q.data && !draft) setDraft(settingsDraft(q.data))
+  }, [q.data, draft])
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (!draft) throw new Error('Settings are not loaded')
+      return api.settings.save({
+        openaev: {
+          base_url: draft.openaev.base_url.trim(), timeout_seconds: draft.openaev.timeout_seconds,
+          max_retries: draft.openaev.max_retries, command_contract_id: draft.openaev.command_contract_id.trim(),
+          ...(draft.openaev.api_key.trim() ? { api_key: draft.openaev.api_key.trim() } : {}),
+        },
+        siem: {
+          base_url: draft.siem.base_url.trim(), username: draft.siem.username.trim(),
+          timeout_seconds: draft.siem.timeout_seconds, rate_limit_rps: draft.siem.rate_limit_rps,
+          ...(draft.siem.password.trim() ? { password: draft.siem.password.trim() } : {}),
+        },
+        scope: {
+          canary_hosts: splitSettingsList(draft.scope.canary_hosts),
+          canary_users: splitSettingsList(draft.scope.canary_users),
+          max_events_per_campaign: draft.scope.max_events_per_campaign,
+        },
+      })
+    },
+    onSuccess: (saved) => {
+      setDraft(settingsDraft(saved))
+      setRestartNotice(true)
+      qc.setQueryData(['settings'], saved)
+    },
+  })
+
   if (user?.role !== 'admin') {
     return (
       <Alert variant="warning">
@@ -184,6 +250,7 @@ export default function Settings() {
   const s = q.data
   if (q.isLoading) return <LoadingState />
   if (q.error || !s) return <ErrorAlert error={q.error} />
+  if (!draft) return <LoadingState />
   const row = (k: string, v: React.ReactNode) => (
     <div key={k} className="flex justify-between gap-4 border-b py-2 text-sm last:border-b-0">
       <dt className="text-muted-foreground">{k}</dt>
@@ -195,8 +262,15 @@ export default function Settings() {
       <PageHeader title={t('nav.settings')} />
       <Alert variant="warning">
         <Info className="h-4 w-4" />
-        <AlertDescription>{t('settings.readonly')}</AlertDescription>
+        <AlertDescription>{t('settings.restartNotice')}</AlertDescription>
       </Alert>
+      {restartNotice && (
+        <Alert variant="success">
+          <Info className="h-4 w-4" />
+          <AlertDescription>{t('settings.savedRestart')}</AlertDescription>
+        </Alert>
+      )}
+      <ErrorAlert error={save.error} />
       <Tabs defaultValue="llm">
         <TabsList>
           <TabsTrigger value="llm">{t('settings.llm')}</TabsTrigger>
@@ -209,14 +283,36 @@ export default function Settings() {
         <TabsContent value="connections" className="space-y-4">
           <Card>
             <CardHeader><CardTitle className="text-base">OpenAEV</CardTitle></CardHeader>
-            <CardContent>
-              <dl>
-                {row(t('settings.baseUrl'), s.openaev.base_url)}
-                {row(t('settings.apiKey'), s.openaev.api_key_configured ? <Badge variant="success">{t('settings.configured')}</Badge> : <Badge variant="destructive">{t('settings.missing')}</Badge>)}
-                {row(t('settings.timeout'), `${s.openaev.timeout_seconds}s`)}
-                {row(t('settings.maxRetries'), s.openaev.max_retries)}
-                {row(t('settings.commandContract'), s.openaev.command_contract_configured ? <Badge variant="success">{t('settings.configured')}</Badge> : <Badge variant="destructive">{t('settings.missing')}</Badge>)}
-              </dl>
+            <CardContent className="grid gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="settings-openaev-url">{t('settings.baseUrl')}</Label>
+                <Input id="settings-openaev-url" value={draft.openaev.base_url} maxLength={2048}
+                  onChange={(e) => setDraft({ ...draft, openaev: { ...draft.openaev, base_url: e.target.value } })} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-openaev-key">{t('settings.apiKey')}</Label>
+                <Input id="settings-openaev-key" type="password" autoComplete="new-password" value={draft.openaev.api_key}
+                  placeholder={s.openaev.api_key_configured ? t('settings.secretKeep') : ''}
+                  onChange={(e) => setDraft({ ...draft, openaev: { ...draft.openaev, api_key: e.target.value } })} />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="settings-openaev-timeout">{t('settings.timeout')} (s)</Label>
+                  <Input id="settings-openaev-timeout" type="number" min={1} max={300} value={draft.openaev.timeout_seconds}
+                    onChange={(e) => setDraft({ ...draft, openaev: { ...draft.openaev, timeout_seconds: Number(e.target.value) } })} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="settings-openaev-retries">{t('settings.maxRetries')}</Label>
+                  <Input id="settings-openaev-retries" type="number" min={0} max={10} value={draft.openaev.max_retries}
+                    onChange={(e) => setDraft({ ...draft, openaev: { ...draft.openaev, max_retries: Number(e.target.value) } })} />
+                </div>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-command-contract">{t('settings.commandContract')}</Label>
+                <Input id="settings-command-contract" value={draft.openaev.command_contract_id} maxLength={36}
+                  placeholder="00000000-0000-0000-0000-000000000000"
+                  onChange={(e) => setDraft({ ...draft, openaev: { ...draft.openaev, command_contract_id: e.target.value } })} />
+              </div>
             </CardContent>
           </Card>
           {s.autonomous && (
@@ -239,16 +335,40 @@ export default function Settings() {
           )}
           <Card>
             <CardHeader><CardTitle className="text-base">FortiSIEM</CardTitle></CardHeader>
-            <CardContent>
-              <dl>
-                {row(t('settings.baseUrl'), s.siem.base_url)}
-                {row(t('settings.user'), s.siem.username)}
-                {row(t('settings.pwd'), s.siem.password_configured ? <Badge variant="success">{t('settings.configured')}</Badge> : <Badge variant="destructive">{t('settings.missing')}</Badge>)}
-                {row(t('settings.timeout'), `${s.siem.timeout_seconds}s`)}
-                {row(t('settings.rateLimit'), `${s.siem.rate_limit_rps} req/s`)}
-              </dl>
+            <CardContent className="grid gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="settings-siem-url">{t('settings.baseUrl')}</Label>
+                <Input id="settings-siem-url" value={draft.siem.base_url} maxLength={2048}
+                  onChange={(e) => setDraft({ ...draft, siem: { ...draft.siem, base_url: e.target.value } })} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-siem-user">{t('settings.user')}</Label>
+                <Input id="settings-siem-user" value={draft.siem.username} maxLength={256}
+                  onChange={(e) => setDraft({ ...draft, siem: { ...draft.siem, username: e.target.value } })} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-siem-password">{t('settings.pwd')}</Label>
+                <Input id="settings-siem-password" type="password" autoComplete="new-password" value={draft.siem.password}
+                  placeholder={s.siem.password_configured ? t('settings.secretKeep') : ''}
+                  onChange={(e) => setDraft({ ...draft, siem: { ...draft.siem, password: e.target.value } })} />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="settings-siem-timeout">{t('settings.timeout')} (s)</Label>
+                  <Input id="settings-siem-timeout" type="number" min={1} max={300} value={draft.siem.timeout_seconds}
+                    onChange={(e) => setDraft({ ...draft, siem: { ...draft.siem, timeout_seconds: Number(e.target.value) } })} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="settings-siem-rate">{t('settings.rateLimit')} (req/s)</Label>
+                  <Input id="settings-siem-rate" type="number" min={0} max={1000} step={0.1} value={draft.siem.rate_limit_rps}
+                    onChange={(e) => setDraft({ ...draft, siem: { ...draft.siem, rate_limit_rps: Number(e.target.value) } })} />
+                </div>
+              </div>
             </CardContent>
           </Card>
+          <Button disabled={save.isPending || s.read_only} onClick={() => save.mutate()}>
+            {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}{t('settings.save')}
+          </Button>
           <Card>
             <CardHeader><CardTitle className="text-base">{t('settings.connectivity')}</CardTitle></CardHeader>
             <CardContent className="space-y-3">
@@ -271,14 +391,30 @@ export default function Settings() {
         <TabsContent value="scope">
           <Card>
             <CardHeader><CardTitle className="text-base">{t('settings.canaryScope')}</CardTitle></CardHeader>
-            <CardContent>
-              <dl>
-                {row(t('settings.hosts'), s.scope.canary_hosts.join(', ') || '—')}
-                {row(t('settings.users'), s.scope.canary_users.join(', ') || '—')}
-                {row(t('settings.maxEvents'), s.scope.max_events_per_campaign)}
-              </dl>
+            <CardContent className="grid gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="settings-scope-hosts">{t('settings.hosts')}</Label>
+                <Input id="settings-scope-hosts" value={draft.scope.canary_hosts}
+                  onChange={(e) => setDraft({ ...draft, scope: { ...draft.scope, canary_hosts: e.target.value } })} />
+                <p className="text-xs text-muted-foreground">{t('settings.hostsHint')}</p>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-scope-users">{t('settings.users')}</Label>
+                <Input id="settings-scope-users" value={draft.scope.canary_users}
+                  onChange={(e) => setDraft({ ...draft, scope: { ...draft.scope, canary_users: e.target.value } })} />
+                <p className="text-xs text-muted-foreground">{t('settings.usersHint')}</p>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="settings-max-events">{t('settings.maxEvents')}</Label>
+                <Input id="settings-max-events" type="number" min={1} max={100000}
+                  value={draft.scope.max_events_per_campaign}
+                  onChange={(e) => setDraft({ ...draft, scope: { ...draft.scope, max_events_per_campaign: Number(e.target.value) } })} />
+              </div>
             </CardContent>
           </Card>
+          <Button className="mt-4" disabled={save.isPending || s.read_only} onClick={() => save.mutate()}>
+            {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}{t('settings.save')}
+          </Button>
         </TabsContent>
       </Tabs>
     </div>

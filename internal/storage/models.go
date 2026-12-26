@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -299,6 +300,17 @@ type LLMSettings struct {
 	TimeoutSeconds int
 	UpdatedAt      time.Time
 	UpdatedBy      string
+}
+
+// AppSettings contains the persisted SIEM, OpenAEV, and scope configuration.
+// The JSON fields are kept opaque so configuration schema changes do not
+// require storage migrations.
+type AppSettings struct {
+	SIEMConfig    json.RawMessage
+	OpenAEVConfig json.RawMessage
+	ScopeConfig   json.RawMessage
+	UpdatedAt     time.Time
+	UpdatedBy     string
 }
 
 // Lesson is an auditable, deterministic fact learned from a finished mission.

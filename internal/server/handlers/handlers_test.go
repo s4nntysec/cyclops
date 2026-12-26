@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -247,6 +248,7 @@ type rig struct {
 	st      *fakeStore
 	au      *fakeAudit
 	llm     *fakeLLMSettings
+	app     *fakeAppSettings
 	swap    *agent.SwapPlanner
 	plan    *fakePlan
 	cfg     *config.Config
@@ -298,13 +300,14 @@ func newRig(t *testing.T) *rig {
 	rg.st = &fakeStore{camps: map[uuid.UUID]*storage.Campaign{camp.ID: camp}, rules: map[uuid.UUID]*storage.SigmaRule{rule.ID: rule}}
 	rg.usage, rg.lessons = &fakeUsage{}, &fakeLessons{}
 	rg.llm = &fakeLLMSettings{}
+	rg.app = &fakeAppSettings{}
 	rg.swap = agent.NewSwapPlanner(agent.Heuristic{})
 	rg.orch.submit = func(r orchestrator.SubmitRequest) (*orchestrator.SubmitResult, error) {
 		return &orchestrator.SubmitResult{Campaign: &storage.Campaign{ID: uuid.New(), Status: "planned"}}, nil
 	}
 	Register(srv, Deps{Orch: rg.orch, Gate: rg.gate, Store: rg.st, Audit: rg.au, Board: fakeBoard{sum: &scoreboard.Summary{Days: 30, OpenGaps: map[string]int{"rule_gap": 1}}},
 		Planner: rg.plan, Catalog: cat, Config: cfg, Stream: srv.Broker(), Missions: rg.miss, MissionRunner: rg.miss, Coverage: fakeCoverage{}, Retests: rg.rt, CatalogStore: rg.cs, Contracts: rg.ct, LLMUsage: rg.usage, Lessons: rg.lessons,
-		LLMSettings: rg.llm, PlannerSwap: rg.swap,
+		LLMSettings: rg.llm, AppSettings: rg.app, PlannerSwap: rg.swap,
 		Health: map[string]HealthCheck{"database": func(context.Context) error { return nil },
 			"siem": func(context.Context) error { return errors.New("dial tcp 10.0.0.5: password=SUPER-SECRET-SIEM") }}})
 	rg.h = srv.Handler()
@@ -766,6 +769,36 @@ type fakeLLMSettings struct {
 	err   error
 }
 
+type fakeAppSettings struct {
+	saved *storage.AppSettings
+	err   error
+}
+
+func (f *fakeAppSettings) GetAppSettings(context.Context) (*storage.AppSettings, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return cloneAppSettings(f.saved), nil
+}
+func (f *fakeAppSettings) SaveAppSettings(_ context.Context, settings *storage.AppSettings) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.saved = cloneAppSettings(settings)
+	f.saved.UpdatedAt = time.Now()
+	return nil
+}
+func cloneAppSettings(settings *storage.AppSettings) *storage.AppSettings {
+	if settings == nil {
+		return nil
+	}
+	copy := *settings
+	copy.SIEMConfig = append([]byte(nil), settings.SIEMConfig...)
+	copy.OpenAEVConfig = append([]byte(nil), settings.OpenAEVConfig...)
+	copy.ScopeConfig = append([]byte(nil), settings.ScopeConfig...)
+	return &copy
+}
+
 func (f *fakeLLMSettings) GetLLMSettings(context.Context) (*storage.LLMSettings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -879,7 +912,7 @@ func TestLLMSettingsLifecycle(t *testing.T) {
 	}
 }
 
-func TestSettingsNeverExposeSecretsAndAreReadOnly(t *testing.T) {
+func TestAppSettingsPersistUntilRestartAndNeverExposeSecrets(t *testing.T) {
 	r := newRig(t)
 	rec := r.do("adm", "GET", "/api/v1/settings", "")
 	want(t, rec, 200)
@@ -889,12 +922,69 @@ func TestSettingsNeverExposeSecretsAndAreReadOnly(t *testing.T) {
 		}
 	}
 	m := decode(t, rec)
-	if m["read_only"] != true || m["openaev"].(map[string]any)["api_key_configured"] != true {
+	if m["read_only"] != false || m["openaev"].(map[string]any)["api_key_configured"] != true {
 		t.Errorf("settings = %v", m)
 	}
-	want(t, r.do("adm", "PUT", "/api/v1/settings", `{"scope":{"canary_hosts":["*"]}}`), 501)
+
+	body := `{"openaev":{"base_url":"https://oaev-new.example","api_key":"NEW-OAEV-SECRET","timeout_seconds":60,"max_retries":2,"command_contract_id":"a0000000-0000-4000-8000-000000000012"},"siem":{"base_url":"https://siem-new.example","username":"new-user","password":"NEW-SIEM-SECRET","timeout_seconds":45,"rate_limit_rps":10},"scope":{"canary_hosts":["canary-02"],"canary_users":["synthetic-02"],"max_events_per_campaign":700}}`
+	want(t, r.do("op", "PUT", "/api/v1/settings", body), 403)
+	rec = r.do("adm", "PUT", "/api/v1/settings", body)
+	want(t, rec, 200)
+	if strings.Contains(rec.Body.String(), "NEW-OAEV-SECRET") || strings.Contains(rec.Body.String(), "NEW-SIEM-SECRET") {
+		t.Fatalf("saved settings leak secrets: %s", rec.Body)
+	}
+	m = decode(t, rec)
+	if m["updated_by"] != "adm" ||
+		m["openaev"].(map[string]any)["base_url"] != "https://oaev-new.example" ||
+		m["siem"].(map[string]any)["username"] != "new-user" ||
+		m["scope"].(map[string]any)["canary_hosts"].([]any)[0] != "canary-02" {
+		t.Errorf("saved settings response = %v", m)
+	}
+	if r.cfg.OpenAEV.BaseURL != "https://openaev.example" ||
+		r.cfg.SIEM.BaseURL != "https://siem.example" || r.cfg.Scope.CanaryHosts[0] != "canary-01" {
+		t.Errorf("save changed running configuration before restart: OpenAEV=%q SIEM=%q Scope=%v",
+			r.cfg.OpenAEV.BaseURL, r.cfg.SIEM.BaseURL, r.cfg.Scope.CanaryHosts)
+	}
+
+	var savedOpenAEV config.OpenAEVConfig
+	var savedSIEM config.SIEMConfig
+	if err := json.Unmarshal(r.app.saved.OpenAEVConfig, &savedOpenAEV); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(r.app.saved.SIEMConfig, &savedSIEM); err != nil {
+		t.Fatal(err)
+	}
+	if savedOpenAEV.APIKey != "NEW-OAEV-SECRET" || savedSIEM.Password != "NEW-SIEM-SECRET" || r.app.saved.UpdatedBy != "adm" {
+		t.Fatalf("settings not persisted correctly: openaev=%+v siem=%+v", savedOpenAEV, savedSIEM)
+	}
+
+	// Blank secret inputs preserve the credentials already stored.
+	body = `{"openaev":{"base_url":"https://oaev-new.example","timeout_seconds":60,"max_retries":2,"command_contract_id":"a0000000-0000-4000-8000-000000000012"},"siem":{"base_url":"https://siem-new.example","username":"new-user","timeout_seconds":45,"rate_limit_rps":10},"scope":{"canary_hosts":["canary-02"],"canary_users":["synthetic-02"],"max_events_per_campaign":700}}`
+	want(t, r.do("adm", "PUT", "/api/v1/settings", body), 200)
+	if err := json.Unmarshal(r.app.saved.OpenAEVConfig, &savedOpenAEV); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(r.app.saved.SIEMConfig, &savedSIEM); err != nil {
+		t.Fatal(err)
+	}
+	if savedOpenAEV.APIKey != "NEW-OAEV-SECRET" || savedSIEM.Password != "NEW-SIEM-SECRET" {
+		t.Error("blank secret fields must keep the saved credentials")
+	}
+
+	// Invalid URLs and scopes are rejected without overwriting the saved row.
+	for _, invalid := range []string{
+		`{"openaev":{"base_url":"ftp://oaev.example","timeout_seconds":60,"max_retries":2},"siem":{"base_url":"https://siem-new.example","username":"new-user","timeout_seconds":45,"rate_limit_rps":10},"scope":{"canary_hosts":["canary-02"],"canary_users":[],"max_events_per_campaign":700}}`,
+		`{"openaev":{"base_url":"https://oaev-new.example","timeout_seconds":60,"max_retries":2},"siem":{"base_url":"https://siem-new.example","username":"new-user","timeout_seconds":45,"rate_limit_rps":10},"scope":{"canary_hosts":["*"],"canary_users":[],"max_events_per_campaign":700}}`,
+		`{"openaev":{"base_url":"https://oaev-new.example","timeout_seconds":60,"max_retries":2},"siem":{"base_url":"https://siem-new.example","username":"new-user","timeout_seconds":45,"rate_limit_rps":10},"scope":{"canary_hosts":[],"canary_users":[],"max_events_per_campaign":700}}`,
+	} {
+		before := cloneAppSettings(r.app.saved)
+		want(t, r.do("adm", "PUT", "/api/v1/settings", invalid), 400)
+		if !bytes.Equal(r.app.saved.OpenAEVConfig, before.OpenAEVConfig) {
+			t.Error("invalid settings overwrote the saved row")
+		}
+	}
 	if len(r.cfg.Scope.CanaryHosts) != 1 {
-		t.Error("scope changed through the API")
+		t.Error("scope changed in the running configuration")
 	}
 }
 

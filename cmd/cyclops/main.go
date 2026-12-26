@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -201,9 +202,12 @@ func env(name, def string) string {
 }
 
 func run(ctx context.Context, cfgPath string) error {
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.LoadUnvalidated(cfgPath)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(cfg.DB.URL) == "" {
+		return errors.New("config: db.url (CYCLOPS_DB_URL) is required to load persisted settings")
 	}
 	cat, err := catalog.Load(env("CYCLOPS_CATALOG_PATH", "catalog/injects.yaml"))
 	if err != nil {
@@ -221,6 +225,14 @@ func run(ctx context.Context, cfgPath string) error {
 		return err
 	}
 	defer st.Close()
+
+	savedSettings, err := st.GetAppSettings(ctx)
+	if err != nil {
+		return fmt.Errorf("load persisted app settings: %w", err)
+	}
+	if err := applyPersistedAppSettings(cfg, savedSettings); err != nil {
+		return err
+	}
 
 	// Optional SOC channel notifications (CYCLOPS_NOTIFY_WEBHOOK_URL), hooked on the audit log.
 	notifier, err := soNotifier()
@@ -378,7 +390,7 @@ func run(ctx context.Context, cfgPath string) error {
 		Orch: orch, Gate: gate, Store: st, Audit: audit,
 		Board: scoreboard.New(cat, st, scoreboard.Options{}), Planner: planner.New(cat, st, audit, planner.Options{}),
 		Catalog: cat, Config: cfg, Stream: srv.Broker(), LLMUsage: st, Lessons: st,
-		LLMSettings: st, PlannerSwap: plannerSwap,
+		LLMSettings: st, AppSettings: st, PlannerSwap: plannerSwap,
 		Health: map[string]handlers.HealthCheck{
 			"database": st.Ping,
 			"siem":     siemClient.CheckConnectivity,
@@ -417,4 +429,33 @@ func run(ctx context.Context, cfgPath string) error {
 		log.Printf("cyclops: orchestrator shutdown: %v", err)
 	}
 	return serveErr
+}
+
+func applyPersistedAppSettings(cfg *config.Config, saved *storage.AppSettings) error {
+	if saved != nil {
+		for _, item := range []struct {
+			name string
+			raw  json.RawMessage
+			dst  any
+		}{
+			{name: "SIEM", raw: saved.SIEMConfig, dst: &cfg.SIEM},
+			{name: "OpenAEV", raw: saved.OpenAEVConfig, dst: &cfg.OpenAEV},
+			{name: "scope", raw: saved.ScopeConfig, dst: &cfg.Scope},
+		} {
+			if len(item.raw) == 0 {
+				continue
+			}
+			raw := strings.TrimSpace(string(item.raw))
+			if !strings.HasPrefix(raw, "{") {
+				return fmt.Errorf("persisted %s settings must be a JSON object", item.name)
+			}
+			if err := json.Unmarshal(item.raw, item.dst); err != nil {
+				return fmt.Errorf("decode persisted %s settings: %w", item.name, err)
+			}
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid effective configuration: %w", err)
+	}
+	return nil
 }
