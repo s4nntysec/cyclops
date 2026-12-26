@@ -242,22 +242,71 @@ Também é possível usar um arquivo YAML/JSON/TOML com `-config caminho.yaml` (
 
 O binário não carrega `.env` automaticamente; o `.env` é usado pelo Docker Compose. Em execução local, exporte as variáveis pelo shell ou pelo gerenciador de segredos.
 
-### Ambiente simulado (lab)
+## Implementar OpenAEV (ThreatOps) e FortiSIEM
 
-Para testar o fluxo completo sem OpenAEV/FortiSIEM reais, use o `simlab` (simulador local em memória das APIs OpenAEV e FortiSIEM, sem Docker):
+O CyclOps conecta-se às APIs existentes; ele não instala nem configura os produtos. O processo/container CyclOps precisa alcançar as URLs das duas APIs, e os testes devem ser executados somente em endpoints canário autorizados.
 
-```bash
-make build-web          # exporta a UI que será embutida no binário Go
-make lab-up             # equivale a ./lab/up.sh
-python3 lab/demo.py     # roda uma missão de 3 passos contra o simulador
-make lab-down           # encerra CyclOps + simlab; mantém o banco
+### 1. Preparar acesso e conectividade
+
+- **OpenAEV/ThreatOps:** crie um token de API Bearer para o CyclOps. A conta precisa consultar injector contracts e endpoints e criar, iniciar, consultar e cancelar atomic testings.
+- **FortiSIEM:** crie uma conta de serviço de consulta, sem permissões de alteração. Ela precisa autenticar via Basic Auth e executar event queries.
+- Garanta que os endpoints canário apareçam no ThreatOps com nome/hostname único e que o nome usado pelo CyclOps corresponda exatamente a um desses valores.
+- Em **Configurações → Escopo**, cadastre a allow-list de hosts e, se necessário, usuários. O escopo vazio é recusado; hosts fora da lista não são enviados ao ThreatOps.
+
+### 2. Configurar as URLs e credenciais
+
+Configure estas variáveis no ambiente do processo ou no arquivo de configuração da implantação:
+
+```dotenv
+CYCLOPS_OPENAEV_BASE_URL=https://threatops.example
+CYCLOPS_OPENAEV_API_KEY=<token-bearer>
+CYCLOPS_OPENAEV_TIMEOUT_SECONDS=30
+CYCLOPS_OPENAEV_MAX_RETRIES=3
+
+CYCLOPS_FORTISIEM_BASE_URL=https://fortisiem.example
+CYCLOPS_FORTISIEM_USERNAME=cyclops_readonly
+CYCLOPS_FORTISIEM_PASSWORD=<senha>
+CYCLOPS_FORTISIEM_TIMEOUT_SECONDS=30
+CYCLOPS_FORTISIEM_RATE_LIMIT_RPS=5
+
+CYCLOPS_CANARY_HOSTS=canary-01,canary-02
+CYCLOPS_CANARY_USERS=svc-canary
 ```
 
-Esse é um ambiente local de desenvolvimento, não o servidor Next.js (`npm run dev`) nem o Compose de produção: a UI é exportada para arquivos estáticos e servida embutida pelo binário Go. É necessário ter Go, `psql`/`createdb` e um PostgreSQL local já em execução; `lab-up` cria o banco `cyclops_lab` se necessário, compila CyclOps e os simuladores e inicia o app em `:8080` e os simuladores em `127.0.0.1:18080` e `127.0.0.1:18081`. Acesse o app em `http://127.0.0.1:8080`. O `make build-web` deve ser repetido quando a UI mudar.
+As URLs são a raiz da API, sem acrescentar os caminhos REST. Em execução local, o binário não lê `.env` automaticamente; no Compose, as variáveis são lidas por `docker-compose.yml`. Segredos também podem ser fornecidos por arquivos usando `CYCLOPS_OPENAEV_API_KEY_FILE` e `CYCLOPS_FORTISIEM_PASSWORD_FILE`.
 
-**Atenção:** o servidor CyclOps escuta em todas as interfaces na porta 8080; mantenha esse laboratório em uma rede confiável.
+Como administrador, também é possível informar conexões e escopo em **Configurações → Conexões/Escopo**. O salvamento grava os valores em `app_settings`, que passam a prevalecer sobre ambiente/arquivo no próximo boot; reinicie o CyclOps para aplicar. As chaves e senhas não são devolvidas pela API, mas são persistidas no PostgreSQL: restrinja o acesso ao banco e aos backups.
 
-Login padrão do lab: `admin` / `cyclops-lab-admin-2026`. O catálogo do lab é `lab/injects.yaml` (janelas curtas, 8s) e o perfil simulado cobre `detected`, `partial` e `miss`. O banco permanece após `lab-down`. Detalhes, portas, variáveis e endpoints de controle (`/__lab/state`, `/__lab/events`) em [`lab/README.md`](lab/README.md).
+### 3. Mapear injects para contratos do ThreatOps
+
+O cliente OpenAEV usa Bearer auth e estes endpoints:
+
+| Método e caminho | Finalidade |
+|---|---|
+| `GET /api/injector_contracts` | verificar acesso e listar contracts |
+| `GET /api/endpoints` | resolver o host canário no ThreatOps |
+| `POST /api/atomic-testings` | criar o atomic testing |
+| `POST /api/atomic-testings/{id}/launch` | iniciar a simulação |
+| `GET /api/atomic-testings/{id}` | consultar o status |
+| `POST /api/atomic-testings/{id}/cancel` | cancelar uma execução |
+
+Cada inject aprovado precisa apontar para o UUID do contract adequado no ThreatOps, usando `injector_contract_id` no catálogo. O catálogo padrão não contém IDs específicos do ambiente: crie uma cópia para a implantação e aponte `CYCLOPS_CATALOG_PATH` para ela. Confira se o contract, a plataforma e o endpoint canário correspondem ao inject. O CyclOps não cria nem altera os comandos do contract; chamadas de criação e launch não são repetidas automaticamente.
+
+O modo autônomo é opcional e requer um command contract parametrizado, configurado em `CYCLOPS_OPENAEV_COMMAND_CONTRACT_ID`. Não habilite geração/autoaprovação antes de validar escopo, contrato e política de aprovação.
+
+### 4. Preparar a consulta de eventos do FortiSIEM
+
+O cliente usa Basic Auth e a API assíncrona de event query: envia XML para `POST /phoenix/rest/query/eventQuery`, consulta `GET /phoenix/rest/query/progress/{id}` até a conclusão e lê páginas por `GET /phoenix/rest/query/events/{id}/{offset}/{count}`. As queries são somente leitura, limitadas a uma janela de até 24 horas e aos IDs de evento definidos no catálogo.
+
+Configure `expected_event_ids` para os IDs que o FortiSIEM realmente indexa. A correlação considera o host em `hostName` ou `reptDevName`, o ID em `winEventId` ou como token em `eventType`, e o horário em `eventTime` ou `phRecvTime`. Ajuste a janela do inject e o tempo de ingestão para a latência do seu ambiente.
+
+O TLS é verificado por padrão. Se o FortiSIEM usa uma CA interna, configure `CYCLOPS_FORTISIEM_CA_FILE`; se a implantação adota pinning do certificado leaf, configure seu SHA-256 em `CYCLOPS_FORTISIEM_TLS_PIN_SHA256`. Não desative a validação TLS.
+
+### 5. Validar antes de operar
+
+Em **Configurações → Conexões**, use **Testar conexões** ou `GET /api/v1/settings/healthcheck` como admin. Isso verifica rede/autenticação básica; não comprova que o token pode executar uma simulação nem que a conta SIEM tem acesso aos eventos esperados. Depois, execute uma campanha controlada com inject aprovado de baixo blast radius em um host canário e confira o resultado e os logs. Nunca use um host fora da allow-list.
+
+**Limitação atual:** o cliente FortiSIEM ainda não implementa inventário de regras (`GetRuleInventory`). Portanto, o CyclOps pode correlacionar eventos e apontar lacunas de telemetria, mas não confirma lacunas de regra sem uma futura integração de inventário.
 
 ---
 
@@ -347,7 +396,6 @@ Cobertura de validação atual:
 - [`CYCLOPS_PLAN.md`](CYCLOPS_PLAN.md) — especificação e contrato original.
 - [`docs/FUSION_PLAN.md`](docs/FUSION_PLAN.md) — arquitetura da fusão ARTEx/OpenAEV e status das fases implementadas.
 - [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md) — plano do agente autônomo de purple team com execução real via ThreatOps (OpenAEV-compatible).
-- [`lab/README.md`](lab/README.md) — ambiente simulado (`simlab`) e opções de labs públicos/reais.
 - [`.env.example`](.env.example) — todas as variáveis de ambiente documentadas.
 
 Licença ainda não declarada neste repositório.
