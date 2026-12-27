@@ -147,6 +147,10 @@ func TestMissionGraphLinksStepVerdictGapAndSigmaWithSanitisedEvidence(t *testing
 	r.miss.m[m.ID] = m
 	inj, out := "psh", "partial"
 	cid := r.camp.ID
+	r.camp.ExecutionResult = &storage.CampaignExecutionResult{
+		AtomicTestingID: "AT1", State: "completed", OpenAEVStatus: "EXECUTED",
+		TracesAvailable: true, Traces: []storage.CampaignExecutionTrace{{Action: "EXECUTION", Message: "command completed"}},
+	}
 	r.miss.steps = []storage.MissionStep{
 		{Seq: 1, Action: "run", InjectID: &inj, Outcome: &out, CampaignID: &cid, Rationale: "first"},
 		{Seq: 2, Action: "run", InjectID: &inj},
@@ -169,9 +173,13 @@ func TestMissionGraphLinksStepVerdictGapAndSigmaWithSanitisedEvidence(t *testing
 	d := decode(t, rec)
 	types := map[string]int{}
 	var verdict map[string]any
+	var step map[string]any
 	for _, n := range d["nodes"].([]any) {
 		nm := n.(map[string]any)
 		types[nm["type"].(string)]++
+		if nm["type"] == "step" && nm["label"] == "psh" && nm["data"].(map[string]any)["seq"] == float64(1) {
+			step = nm["data"].(map[string]any)
+		}
 		if nm["type"] == "verdict" {
 			verdict = nm["data"].(map[string]any)
 		}
@@ -187,6 +195,10 @@ func TestMissionGraphLinksStepVerdictGapAndSigmaWithSanitisedEvidence(t *testing
 	}
 	if verdict["attribution"] != "marker" || verdict["marker_events"].(float64) != 2 {
 		t.Errorf("attribution missing from evidence: %v", verdict)
+	}
+	execution := step["execution_result"].(map[string]any)
+	if execution["openaev_status"] != "EXECUTED" || execution["traces"].([]any)[0].(map[string]any)["message"] != "command completed" {
+		t.Fatalf("execution result missing from step: %v", step)
 	}
 	if _, leaked := verdict["marker"]; leaked {
 		t.Error("the raw marker string is not part of the evidence contract")

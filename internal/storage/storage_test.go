@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -147,13 +148,37 @@ func TestTransitionCampaignStatusIsAtomic(t *testing.T) {
 	}
 	v := "detected"
 	m := 42
-	if err := s.TransitionCampaignStatus(ctx, c.ID, "running", "completed", CampaignUpdate{Verdict: &v, MTTDSeconds: &m}); err != nil {
+	execution := &CampaignExecutionResult{
+		AtomicTestingID: "AT1", State: "completed", OpenAEVStatus: "EXECUTED", TracesAvailable: true,
+		Traces: []CampaignExecutionTrace{{Status: "EXECUTED", Action: "EXECUTION",
+			StructuredOutput: json.RawMessage(`{"finding":"none"}`)}},
+	}
+	if err := s.TransitionCampaignStatus(ctx, c.ID, "running", "completed", CampaignUpdate{
+		Verdict: &v, MTTDSeconds: &m, ExecutionResult: execution,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.GetCampaign(ctx, c.ID)
 	if got.Status != "completed" || *got.Verdict != "detected" || *got.MTTDSeconds != 42 || got.T0 == nil {
 		t.Errorf("t0 must survive later transitions: %+v", got)
 	}
+	if got.ExecutionResult == nil || got.ExecutionResult.AtomicTestingID != "AT1" ||
+		len(got.ExecutionResult.Traces) != 1 || string(got.ExecutionResult.Traces[0].StructuredOutput) != `{"finding":"none"}` {
+		t.Fatalf("execution result was not persisted: %+v", got.ExecutionResult)
+	}
+	items, _, err := s.ListCampaigns(ctx, "completed", "", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID == c.ID {
+			if item.ExecutionStatus == nil || *item.ExecutionStatus != "EXECUTED" {
+				t.Fatalf("campaign list status = %v", item.ExecutionStatus)
+			}
+			return
+		}
+	}
+	t.Fatal("completed campaign missing from list")
 }
 
 func TestCampaignCheckConstraints(t *testing.T) {

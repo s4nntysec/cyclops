@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -14,17 +15,43 @@ var errNoRows = pgx.ErrNoRows
 
 // ---------------------------------------------------------------- campaigns
 
-const campaignCols = `id, technique_id, inject_id, target_host, target_user, status, mode,
+const campaignBaseCols = `id, technique_id, inject_id, target_host, target_user, status, mode,
 	initiated_by, authorized_by, t0, t_expected_end, verdict, mttd_seconds,
-	created_at, updated_at, metadata`
+	created_at, updated_at`
+
+const campaignCols = campaignBaseCols + `, metadata, metadata->'execution_result'`
+const campaignListCols = campaignBaseCols + `,
+	COALESCE(NULLIF(metadata->'execution_result'->>'openaev_status', ''),
+		NULLIF(metadata->'execution_result'->>'state', ''), '')`
 
 func scanCampaign(r pgx.Row) (*Campaign, error) {
 	var c Campaign
+	var executionResult []byte
 	err := r.Scan(&c.ID, &c.TechniqueID, &c.InjectID, &c.TargetHost, &c.TargetUser, &c.Status,
 		&c.Mode, &c.InitiatedBy, &c.AuthorizedBy, &c.T0, &c.TExpectedEnd, &c.Verdict,
-		&c.MTTDSeconds, &c.CreatedAt, &c.UpdatedAt, &c.Metadata)
+		&c.MTTDSeconds, &c.CreatedAt, &c.UpdatedAt, &c.Metadata, &executionResult)
 	if err != nil {
 		return nil, err
+	}
+	if len(executionResult) > 0 {
+		if err := json.Unmarshal(executionResult, &c.ExecutionResult); err != nil {
+			return nil, fmt.Errorf("storage.scanCampaign: decode execution result: %w", err)
+		}
+	}
+	return &c, nil
+}
+
+func scanCampaignList(r pgx.Row) (*Campaign, error) {
+	var c Campaign
+	var executionStatus string
+	err := r.Scan(&c.ID, &c.TechniqueID, &c.InjectID, &c.TargetHost, &c.TargetUser, &c.Status,
+		&c.Mode, &c.InitiatedBy, &c.AuthorizedBy, &c.T0, &c.TExpectedEnd, &c.Verdict,
+		&c.MTTDSeconds, &c.CreatedAt, &c.UpdatedAt, &executionStatus)
+	if err != nil {
+		return nil, err
+	}
+	if executionStatus != "" {
+		c.ExecutionStatus = &executionStatus
 	}
 	return &c, nil
 }
@@ -62,7 +89,7 @@ func (s *Store) ListCampaigns(ctx context.Context, status, techniqueID string, l
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM campaigns `+where, status, techniqueID).Scan(&total); err != nil {
 		return nil, 0, mapErr("storage.ListCampaigns", err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+campaignCols+` FROM campaigns `+where+
+	rows, err := s.pool.Query(ctx, `SELECT `+campaignListCols+` FROM campaigns `+where+
 		` ORDER BY created_at DESC, id LIMIT $3 OFFSET $4`, status, techniqueID, limit, offset)
 	if err != nil {
 		return nil, 0, mapErr("storage.ListCampaigns", err)
@@ -70,7 +97,7 @@ func (s *Store) ListCampaigns(ctx context.Context, status, techniqueID string, l
 	defer rows.Close()
 	out := []Campaign{}
 	for rows.Next() {
-		c, err := scanCampaign(rows)
+		c, err := scanCampaignList(rows)
 		if err != nil {
 			return nil, 0, mapErr("storage.ListCampaigns", err)
 		}
@@ -81,6 +108,10 @@ func (s *Store) ListCampaigns(ctx context.Context, status, techniqueID string, l
 
 // UpdateCampaignStatus sets the status and applies any non-nil fields of upd.
 func (s *Store) UpdateCampaignStatus(ctx context.Context, id uuid.UUID, status string, upd CampaignUpdate) error {
+	executionResult, err := campaignExecutionResultJSON(upd.ExecutionResult)
+	if err != nil {
+		return fmt.Errorf("storage.UpdateCampaignStatus: %w", err)
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE campaigns SET status=$2,
 			authorized_by   = COALESCE($3, authorized_by),
@@ -88,9 +119,11 @@ func (s *Store) UpdateCampaignStatus(ctx context.Context, id uuid.UUID, status s
 			t_expected_end  = COALESCE($5, t_expected_end),
 			verdict         = COALESCE($6, verdict),
 			mttd_seconds    = COALESCE($7, mttd_seconds),
+			metadata        = CASE WHEN $8::jsonb IS NULL THEN metadata ELSE
+				jsonb_set(COALESCE(metadata, '{}'::jsonb), '{execution_result}', $8::jsonb, true) END,
 			updated_at      = now()
 		WHERE id=$1`,
-		id, status, upd.AuthorizedBy, upd.T0, upd.TExpectedEnd, upd.Verdict, upd.MTTDSeconds)
+		id, status, upd.AuthorizedBy, upd.T0, upd.TExpectedEnd, upd.Verdict, upd.MTTDSeconds, executionResult)
 	if err != nil {
 		return mapErr("storage.UpdateCampaignStatus", err)
 	}
@@ -106,6 +139,10 @@ func (s *Store) UpdateCampaignStatus(ctx context.Context, id uuid.UUID, status s
 // ErrNotFound when the campaign does not exist). This is what guarantees a
 // campaign can be claimed, finished or aborted by exactly one caller.
 func (s *Store) TransitionCampaignStatus(ctx context.Context, id uuid.UUID, from, to string, upd CampaignUpdate) error {
+	executionResult, err := campaignExecutionResultJSON(upd.ExecutionResult)
+	if err != nil {
+		return fmt.Errorf("storage.TransitionCampaignStatus: %w", err)
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE campaigns SET status=$3,
 			authorized_by   = COALESCE($4, authorized_by),
@@ -113,9 +150,11 @@ func (s *Store) TransitionCampaignStatus(ctx context.Context, id uuid.UUID, from
 			t_expected_end  = COALESCE($6, t_expected_end),
 			verdict         = COALESCE($7, verdict),
 			mttd_seconds    = COALESCE($8, mttd_seconds),
+			metadata        = CASE WHEN $9::jsonb IS NULL THEN metadata ELSE
+				jsonb_set(COALESCE(metadata, '{}'::jsonb), '{execution_result}', $9::jsonb, true) END,
 			updated_at      = now()
 		WHERE id=$1 AND status=$2`,
-		id, from, to, upd.AuthorizedBy, upd.T0, upd.TExpectedEnd, upd.Verdict, upd.MTTDSeconds)
+		id, from, to, upd.AuthorizedBy, upd.T0, upd.TExpectedEnd, upd.Verdict, upd.MTTDSeconds, executionResult)
 	if err != nil {
 		return mapErr("storage.TransitionCampaignStatus", err)
 	}
@@ -127,6 +166,17 @@ func (s *Store) TransitionCampaignStatus(ctx context.Context, id uuid.UUID, from
 		return fmt.Errorf("storage.TransitionCampaignStatus: %w (status is %q, want %q)", ErrNotPending, cur, from)
 	}
 	return nil
+}
+
+func campaignExecutionResultJSON(result *CampaignExecutionResult) (any, error) {
+	if result == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	return string(raw), nil
 }
 
 // ----------------------------------------------------------------- verdicts

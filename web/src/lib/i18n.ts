@@ -60,7 +60,16 @@ export const messages = {
     'campDetail.inconclusive': 'Inconclusive: the result cannot be trusted (execution failed, window not closed, or the SIEM result was truncated). It does not count against the detection rate.',
     'campDetail.initiatedBy': 'Initiated by', 'campDetail.authorizedBy': 'Authorized by', 'campDetail.expectedEnd': 'Expected end',
     'campDetail.siemResult': 'SIEM result', 'campDetail.matchingEvents': 'Matching events', 'campDetail.queriedAt': 'Queried at', 'campDetail.noVerdict': 'No verdict yet.',
-    'campDetail.sigmaDrafts': 'Sigma drafts',
+    'campDetail.sigmaDrafts': 'Sigma drafts', 'campDetail.executionResult': 'Inject execution',
+    'execution.notRecorded': 'No execution result was recorded for this campaign.',
+    'execution.status': 'OpenAEV status', 'execution.started': 'Started', 'execution.finished': 'Finished',
+    'execution.atomicTesting': 'Atomic testing', 'execution.expectations': 'Expectations', 'execution.traces': 'Execution traces',
+    'execution.tracesUnavailable': 'OpenAEV did not provide execution traces for this run.',
+    'execution.noTraces': 'OpenAEV returned no execution traces.', 'execution.trace': 'Trace',
+    'execution.messageTruncated': 'Message shortened for display.',
+    'execution.structuredOutput': 'Structured output',
+    'execution.outputTruncated': 'Structured output was omitted because it exceeded the display limit.',
+    'execution.tracesTruncated': 'Only the first 50 execution traces are shown.',
 
     // injects
     'injects.new': 'New inject', 'injects.contract': 'ThreatOps contract (what actually runs)',
@@ -142,6 +151,8 @@ export const messages = {
     'missionDetail.autoRevokedNote': 'Autonomous approval is revoked when the mission ends or is aborted. Records stay in the catalog for human review.',
     'missionDetail.injectMeta': '{technique} · {platform} · {interpreter}',
     'missionDetail.evidenceGraph': 'Evidence graph', 'missionDetail.decisions': 'Decisions', 'missionDetail.running': 'running…', 'missionDetail.noDecisions': 'No decisions yet.',
+    'missionDetail.graphHint': 'Select a block to inspect its details and execution result.',
+    'missionDetail.selectedBlock': 'Selected block',
 
     // approvals
     'approvals.notReviewer': 'Only reviewers and admins can decide. You can follow the status here.', 'approvals.empty': 'Nothing is waiting for approval.',
@@ -241,7 +252,16 @@ export const messages = {
     'campDetail.inconclusive': 'Inconclusivo: o resultado não é confiável (a execução falhou, a janela não fechou ou o resultado do SIEM foi truncado). Não conta na taxa de detecção.',
     'campDetail.initiatedBy': 'Iniciada por', 'campDetail.authorizedBy': 'Autorizada por', 'campDetail.expectedEnd': 'Fim previsto',
     'campDetail.siemResult': 'Resultado do SIEM', 'campDetail.matchingEvents': 'Eventos correspondentes', 'campDetail.queriedAt': 'Consultado em', 'campDetail.noVerdict': 'Nenhum veredito ainda.',
-    'campDetail.sigmaDrafts': 'Rascunhos Sigma',
+    'campDetail.sigmaDrafts': 'Rascunhos Sigma', 'campDetail.executionResult': 'Execução do inject',
+    'execution.notRecorded': 'Nenhum resultado de execução foi registrado para esta campanha.',
+    'execution.status': 'Status no OpenAEV', 'execution.started': 'Início', 'execution.finished': 'Fim',
+    'execution.atomicTesting': 'Teste atômico', 'execution.expectations': 'Expectativas', 'execution.traces': 'Traces de execução',
+    'execution.tracesUnavailable': 'O OpenAEV não forneceu os traces de execução desta rodada.',
+    'execution.noTraces': 'O OpenAEV não retornou traces de execução.', 'execution.trace': 'Trace',
+    'execution.messageTruncated': 'Mensagem reduzida para exibição.',
+    'execution.structuredOutput': 'Saída estruturada',
+    'execution.outputTruncated': 'A saída estruturada foi omitida por exceder o limite de exibição.',
+    'execution.tracesTruncated': 'Somente os primeiros 50 traces de execução são exibidos.',
 
     // injects
     'injects.new': 'Novo inject', 'injects.contract': 'Contrato ThreatOps (o que de fato executa)',
@@ -323,6 +343,8 @@ export const messages = {
     'missionDetail.autoRevokedNote': 'A aprovação autônoma é revogada quando a missão termina ou é abortada. Os registros ficam no catálogo para revisão humana.',
     'missionDetail.injectMeta': '{technique} · {platform} · {interpreter}',
     'missionDetail.evidenceGraph': 'Grafo de evidências', 'missionDetail.decisions': 'Decisões', 'missionDetail.running': 'executando…', 'missionDetail.noDecisions': 'Nenhuma decisão ainda.',
+    'missionDetail.graphHint': 'Selecione um bloco para ver os detalhes e o resultado da execução.',
+    'missionDetail.selectedBlock': 'Bloco selecionado',
 
     // aprovações
     'approvals.notReviewer': 'Apenas revisores e admins podem decidir. Você pode acompanhar o status aqui.', 'approvals.empty': 'Nada aguardando aprovação.',

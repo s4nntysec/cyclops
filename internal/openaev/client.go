@@ -14,7 +14,8 @@
 //
 // Real flow (OpenAEV AtomicTestingApi): POST /api/atomic-testings (create) ->
 // POST /api/atomic-testings/{id}/launch -> GET /api/atomic-testings/{id}
-// (inject_status.status_name). Auth is a Bearer API token.
+// (inject_status.status_name), then GET /api/injects/status-all-traces for the
+// execution log. Auth is a Bearer API token.
 package openaev
 
 import (
@@ -33,14 +34,18 @@ import (
 )
 
 const (
-	pathContracts  = "/api/injector_contracts"
-	pathEndpoints  = "/api/endpoints"
-	pathAtomic     = "/api/atomic-testings"
-	pathAtomicOne  = "/api/atomic-testings/%s"
-	pathLaunch     = "/api/atomic-testings/%s/launch"
-	pathCancel     = "/api/atomic-testings/%s/cancel"
-	defaultTimeout = 30 * time.Second
-	maxErrBody     = 200
+	pathContracts            = "/api/injector_contracts"
+	pathEndpoints            = "/api/endpoints"
+	pathAtomic               = "/api/atomic-testings"
+	pathAtomicOne            = "/api/atomic-testings/%s"
+	pathLaunch               = "/api/atomic-testings/%s/launch"
+	pathCancel               = "/api/atomic-testings/%s/cancel"
+	pathExecutionTraces      = "/api/injects/status-all-traces"
+	defaultTimeout           = 30 * time.Second
+	maxErrBody               = 200
+	maxExecutionTraces       = 50
+	maxTraceMessageRunes     = 8_192
+	maxStructuredOutputBytes = 16 * 1024
 )
 
 // ErrNoContract means the catalog inject has no injector contract mapped.
@@ -339,6 +344,29 @@ func (c *Client) GetCampaignStatus(ctx context.Context, campaignID string) (*Inj
 	return res, nil
 }
 
+// GetExecutionTraces reads the execution log OpenAEV exposes for an atomic
+// testing. Trace content is bounded before it is stored or returned to callers.
+func (c *Client) GetExecutionTraces(ctx context.Context, atomicTestingID string) (*ExecutionTraceSet, error) {
+	const op = "openaev.GetExecutionTraces"
+	if c.baseErr != nil {
+		return nil, c.baseErr
+	}
+	if strings.TrimSpace(atomicTestingID) == "" {
+		return nil, fmt.Errorf("%s: atomic testing id is required", op)
+	}
+	resp, err := c.read.R().SetContext(ctx).
+		SetQueryParam("injectId", atomicTestingID).
+		Get(pathExecutionTraces)
+	if err := checkResp(op, resp, err); err != nil {
+		return nil, err
+	}
+	traces, err := parseExecutionTraces(resp.Body())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return traces, nil
+}
+
 // WaitForCompletion polls until the campaign reaches a terminal status
 // (completed or failed — inspect Status), the timeout elapses (ErrTimeout, with
 // the last known result) or ctx is cancelled.
@@ -433,17 +461,84 @@ func parseResult(body []byte, campaignID string) (*InjectResult, error) {
 		// Created but never launched: no status object yet.
 		return &InjectResult{CampaignID: campaignID, Status: StatusQueued, Raw: raw}, nil
 	}
-	status, err := normalizeStatus(st["status_name"])
+	executionStatus, _ := st["status_name"].(string)
+	status, err := normalizeStatus(executionStatus)
 	if err != nil {
 		return nil, err
 	}
-	r := &InjectResult{CampaignID: campaignID, Status: status, Raw: raw}
+	r := &InjectResult{CampaignID: campaignID, Status: status, ExecutionStatus: executionStatus,
+		Expectations: parseExpectationResults(raw["inject_expectation_results"]), Raw: raw}
 	if v, ok := raw["inject_id"].(string); ok {
 		r.InjectID = v
 	}
 	r.StartedAt = parseTime(st["tracking_sent_date"])
 	r.CompletedAt = parseTime(st["tracking_end_date"])
 	return r, nil
+}
+
+func parseExpectationResults(v any) []ExpectationResult {
+	rows, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]ExpectationResult, 0, len(rows))
+	for _, row := range rows {
+		m, ok := row.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := m["type"].(string)
+		result, _ := m["avgResult"].(string)
+		if typ == "" || result == "" {
+			continue
+		}
+		out = append(out, ExpectationResult{Type: typ, Result: result})
+	}
+	return out
+}
+
+func parseExecutionTraces(body []byte) (*ExecutionTraceSet, error) {
+	var doc struct {
+		Traces []struct {
+			Status           string          `json:"execution_status"`
+			Time             string          `json:"execution_time"`
+			Message          string          `json:"execution_message"`
+			Action           string          `json:"execution_action"`
+			StructuredOutput json.RawMessage `json:"execution_structured_output"`
+		} `json:"status_main_traces"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("decode traces: %w", err)
+	}
+	set := &ExecutionTraceSet{Traces: make([]ExecutionTrace, 0, min(len(doc.Traces), maxExecutionTraces))}
+	if len(doc.Traces) > maxExecutionTraces {
+		set.Truncated = true
+	}
+	for _, trace := range doc.Traces[:min(len(doc.Traces), maxExecutionTraces)] {
+		item := ExecutionTrace{Status: trace.Status, Action: trace.Action}
+		if t, err := time.Parse(time.RFC3339Nano, trace.Time); err == nil {
+			t = t.UTC()
+			item.Time = &t
+		}
+		item.Message, item.MessageTruncated = truncateRunes(trace.Message, maxTraceMessageRunes)
+		if len(trace.StructuredOutput) > 0 && string(trace.StructuredOutput) != "null" {
+			if len(trace.StructuredOutput) <= maxStructuredOutputBytes && json.Valid(trace.StructuredOutput) {
+				item.StructuredOutput = append(json.RawMessage(nil), trace.StructuredOutput...)
+			} else {
+				item.StructuredOutputTruncated = true
+			}
+		}
+		set.Traces = append(set.Traces, item)
+	}
+	return set, nil
+}
+
+func truncateRunes(s string, limit int) (string, bool) {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s, false
+	}
+	return string(runes[:limit]), true
 }
 
 // normalizeStatus maps OpenAEV ExecutionStatus names. Unknown names are an

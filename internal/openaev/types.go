@@ -2,6 +2,7 @@ package openaev
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -27,15 +28,37 @@ var (
 
 // InjectResult is the normalized state of one inject execution.
 type InjectResult struct {
-	CampaignID  string
-	InjectID    string
-	Status      string // queued|running|completed|failed
-	StartedAt   *time.Time
-	CompletedAt *time.Time
-	TargetHost  string
+	CampaignID      string
+	InjectID        string
+	Status          string // queued|running|completed|failed
+	ExecutionStatus string
+	StartedAt       *time.Time
+	CompletedAt     *time.Time
+	Expectations    []ExpectationResult
+	TargetHost      string
 	// DryRun is true when nothing was sent to OpenAEV (see FireInject).
 	DryRun bool
 	Raw    map[string]any
+}
+
+type ExpectationResult struct {
+	Type   string
+	Result string
+}
+
+type ExecutionTraceSet struct {
+	Traces    []ExecutionTrace
+	Truncated bool
+}
+
+type ExecutionTrace struct {
+	Status                    string
+	Action                    string
+	Time                      *time.Time
+	Message                   string
+	MessageTruncated          bool
+	StructuredOutput          json.RawMessage
+	StructuredOutputTruncated bool
 }
 
 // Terminal reports whether no further state change is expected.
@@ -60,6 +83,7 @@ type Iface interface {
 	FireInject(ctx context.Context, injectID, targetHost string, targetUser *string,
 		campaignID string, dryRun bool, content *InjectContent) (*InjectResult, error)
 	GetCampaignStatus(ctx context.Context, campaignID string) (*InjectResult, error)
+	GetExecutionTraces(ctx context.Context, atomicTestingID string) (*ExecutionTraceSet, error)
 	WaitForCompletion(ctx context.Context, campaignID string,
 		timeout, pollInterval time.Duration) (*InjectResult, error)
 	CancelAtomic(ctx context.Context, campaignID string) error

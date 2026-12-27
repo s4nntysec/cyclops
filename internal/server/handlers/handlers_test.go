@@ -481,11 +481,21 @@ func TestListCampaignsValidationAndShape(t *testing.T) {
 
 func TestCampaignDetailAggregatesVerdictGapsSigmaApproval(t *testing.T) {
 	r := newRig(t)
+	r.camp.ExecutionResult = &storage.CampaignExecutionResult{
+		AtomicTestingID: "AT1", State: "completed", OpenAEVStatus: "EXECUTED",
+		TracesAvailable: true, Traces: []storage.CampaignExecutionTrace{{Action: "EXECUTION", Message: "done"}},
+	}
 	rec := r.do("op", "GET", "/api/v1/campaigns/"+r.camp.ID.String(), "")
 	want(t, rec, 200)
 	m := decode(t, rec)
 	if m["verdict"] != nil || len(m["gaps"].([]any)) != 0 || m["approval"] != nil || m["campaign"] == nil {
 		t.Errorf("empty detail = %v", m)
+	}
+	campaign := m["campaign"].(map[string]any)
+	execution := m["execution_result"].(map[string]any)
+	if campaign["execution_status"] != "EXECUTED" || execution["atomic_testing_id"] != "AT1" ||
+		execution["traces"].([]any)[0].(map[string]any)["message"] != "done" {
+		t.Fatalf("execution details missing: campaign=%v execution=%v", campaign, execution)
 	}
 	mttd := 9
 	r.st.verdict = &storage.Verdict{ID: uuid.New(), Verdict: "miss", MTTDSeconds: &mttd, EventsFound: []any{1, 2}, SIEMQuery: "SELECT secret"}

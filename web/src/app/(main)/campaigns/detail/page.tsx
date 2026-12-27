@@ -12,6 +12,7 @@ import { PageHeader } from '@/components/page-header'
 import { LoadingState } from '@/components/states'
 import { ErrorAlert } from '@/components/error-alert'
 import { StatusBadge, Timeline, VerdictBadge } from '@/components/campaign-status'
+import { CampaignExecutionResultDetails } from '@/components/campaign-execution-result'
 import { useSSE } from '@/lib/sse'
 import { timeline } from '@/lib/reducers'
 import { dt, seconds } from '@/lib/format'
@@ -28,7 +29,7 @@ function Detail() {
   if (!id) return <ErrorAlert error={new Error(t('campDetail.missingId'))} />
   if (q.isLoading) return <LoadingState />
   if (q.error || !q.data) return <ErrorAlert error={q.error} />
-  const { campaign: c, verdict, gaps, sigma_rules, approval } = q.data
+  const { campaign: c, execution_result, verdict, gaps, sigma_rules, approval } = q.data
   const status = live.status ?? c.status
   const v = live.verdict ?? c.verdict
   const mttd = live.mttd ?? c.mttd_seconds
@@ -100,6 +101,10 @@ function Detail() {
           </CardContent>
         </Card>
       </div>
+      <Card>
+        <CardHeader><CardTitle className="text-base">{t('campDetail.executionResult')}</CardTitle></CardHeader>
+        <CardContent><CampaignExecutionResultDetails result={execution_result} /></CardContent>
+      </Card>
       <Card>
         <CardHeader><CardTitle className="text-base">{t('nav.gaps')}</CardTitle></CardHeader>
         <CardContent>

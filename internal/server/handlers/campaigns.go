@@ -118,7 +118,8 @@ func (a *api) campaignDetail(r *http.Request, id uuid.UUID) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"campaign": toCampaign(c), "verdict": (*verdictView)(nil), "gaps": []gapView{},
+	out := map[string]any{"campaign": toCampaign(c), "execution_result": c.ExecutionResult,
+		"verdict": (*verdictView)(nil), "gaps": []gapView{},
 		"sigma_rules": []sigmaView{}, "approval": (*approvalView)(nil)}
 	v, err := a.Store.GetVerdictByCampaign(ctx, id)
 	switch {

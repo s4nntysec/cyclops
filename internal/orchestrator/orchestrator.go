@@ -623,6 +623,7 @@ func (o *Orchestrator) Run(ctx context.Context, id uuid.UUID) (err error) {
 
 	// From here on every path must end in a terminal status.
 	terminal := false
+	var executionResult *storage.CampaignExecutionResult
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%s: panic: %v", op, r)
@@ -630,15 +631,19 @@ func (o *Orchestrator) Run(ctx context.Context, id uuid.UUID) (err error) {
 		if terminal {
 			return
 		}
-		o.failRunning(id, runCtx, err)
+		o.failRunning(id, runCtx, err, executionResult)
 	}()
 
 	out, runErr := o.execute(runCtx, c, spec, dryRun, t0)
+	if out != nil {
+		executionResult = out.executionResult
+	}
 	if runErr != nil {
 		err = fmt.Errorf("%s: %w", op, runErr)
 		return err
 	}
 	finalStatus, upd := out.status, out.upd
+	upd.ExecutionResult = executionResult
 	cctx, ccancel := o.cleanupCtx()
 	defer ccancel()
 	// The frontier is updated BEFORE the campaign becomes "completed": a mission
@@ -671,9 +676,10 @@ func (o *Orchestrator) Run(ctx context.Context, id uuid.UUID) (err error) {
 
 // outcome is what execute produces for a campaign that ran to completion.
 type outcome struct {
-	status  string
-	upd     storage.CampaignUpdate
-	verdict *storage.Verdict // nil for dry runs
+	status          string
+	upd             storage.CampaignUpdate
+	verdict         *storage.Verdict // nil for dry runs
+	executionResult *storage.CampaignExecutionResult
 	// atomicID is the OpenAEV atomic testing launched ("" in measure mode).
 	atomicID string
 }
@@ -692,26 +698,55 @@ func (o *Orchestrator) execute(ctx context.Context, c *storage.Campaign, spec *c
 
 	executionFailed := false
 	marker, atomicID := "", ""
+	var executionResult *storage.CampaignExecutionResult
 	if c.Mode == ModeExecute {
 		fired, err := o.d.OpenAEV.FireInject(ctx, spec.ID, c.TargetHost, c.TargetUser, c.ID.String(), false, content)
 		if err != nil {
 			return nil, fmt.Errorf("fire inject (not retried; it may or may not have started): %w", err)
 		}
 		marker, atomicID = implantMarker(fired), atomicTestingID(fired)
+		executionResult = campaignExecutionResult(fired)
 		res, err := o.d.OpenAEV.WaitForCompletion(ctx, c.ID.String(), o.opt.ExecutionTimeout, o.opt.PollInterval)
+		if res != nil {
+			executionResult = campaignExecutionResult(res)
+			if executionResult.AtomicTestingID == "" {
+				executionResult.AtomicTestingID = atomicID
+			}
+		}
 		switch {
 		case errors.Is(err, openaev.ErrTimeout):
 			executionFailed = true
 		case err != nil:
-			return nil, fmt.Errorf("wait for completion: %w", err)
+			return &outcome{executionResult: executionResult}, fmt.Errorf("wait for completion: %w", err)
+		case res == nil:
+			return &outcome{executionResult: executionResult}, errors.New("wait for completion: OpenAEV returned no result")
 		case res.Status == openaev.StatusFailed:
 			executionFailed = true
+		}
+		if res != nil && atomicID != "" {
+			traces, traceErr := o.d.OpenAEV.GetExecutionTraces(ctx, atomicID)
+			if traceErr != nil {
+				slog.WarnContext(ctx, "orchestrator: OpenAEV execution traces unavailable", "campaign", c.ID, "atomic_testing", atomicID, "err", traceErr)
+			} else {
+				executionResult.TracesAvailable = true
+				if traces != nil {
+					executionResult.TracesTruncated = traces.Truncated
+					executionResult.Traces = make([]storage.CampaignExecutionTrace, 0, len(traces.Traces))
+					for _, trace := range traces.Traces {
+						executionResult.Traces = append(executionResult.Traces, storage.CampaignExecutionTrace{
+							Status: trace.Status, Action: trace.Action, Time: trace.Time, Message: trace.Message,
+							MessageTruncated: trace.MessageTruncated, StructuredOutput: trace.StructuredOutput,
+							StructuredOutputTruncated: trace.StructuredOutputTruncated,
+						})
+					}
+				}
+			}
 		}
 		if !executionFailed {
 			// The detection window must close (plus ingestion grace and a small
 			// slack) before absence means anything.
 			if err := o.sleepUntil(ctx, t0.Add(time.Duration(spec.DetectionWindowSeconds)*time.Second).Add(o.opt.IngestionGrace).Add(windowCloseSlack)); err != nil {
-				return nil, fmt.Errorf("wait for detection window: %w", err)
+				return &outcome{executionResult: executionResult}, fmt.Errorf("wait for detection window: %w", err)
 			}
 		}
 	}
@@ -719,13 +754,35 @@ func (o *Orchestrator) execute(ctx context.Context, c *storage.Campaign, spec *c
 	v, err := o.d.Correlator.Correlate(ctx, correlator.Request{CampaignID: c.ID, Inject: *spec,
 		TargetHost: c.TargetHost, T0: t0, ExecutionFailed: executionFailed, Marker: marker})
 	if err != nil && v == nil {
-		return nil, fmt.Errorf("correlate: %w", err)
+		return &outcome{executionResult: executionResult}, fmt.Errorf("correlate: %w", err)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "orchestrator: correlator audit failed; verdict was stored", "campaign", c.ID, "err", err)
 	}
-	return &outcome{status: StatusCompleted, verdict: v, atomicID: atomicID,
+	return &outcome{status: StatusCompleted, verdict: v, atomicID: atomicID, executionResult: executionResult,
 		upd: storage.CampaignUpdate{Verdict: &v.Verdict, MTTDSeconds: v.MTTDSeconds}}, nil
+}
+
+func campaignExecutionResult(result *openaev.InjectResult) *storage.CampaignExecutionResult {
+	if result == nil {
+		return nil
+	}
+	out := &storage.CampaignExecutionResult{
+		AtomicTestingID: atomicTestingID(result), State: result.Status, OpenAEVStatus: result.ExecutionStatus,
+		StartedAt: result.StartedAt, CompletedAt: result.CompletedAt,
+	}
+	if out.OpenAEVStatus == "" {
+		out.OpenAEVStatus = result.Status
+	}
+	if len(result.Expectations) > 0 {
+		out.Expectations = make([]storage.CampaignExecutionExpectation, 0, len(result.Expectations))
+		for _, expectation := range result.Expectations {
+			out.Expectations = append(out.Expectations, storage.CampaignExecutionExpectation{
+				Type: expectation.Type, Result: expectation.Result,
+			})
+		}
+	}
+	return out
 }
 
 // recordCoverage updates the coverage frontier. Like analyze, its failure is
@@ -929,7 +986,7 @@ func (o *Orchestrator) abortPlanned(ctx context.Context, id uuid.UUID, reason st
 
 // failRunning ends a claimed campaign that did not finish normally. It uses a
 // fresh context so cancellation (abort, shutdown) cannot prevent the cleanup.
-func (o *Orchestrator) failRunning(id uuid.UUID, runCtx context.Context, cause error) {
+func (o *Orchestrator) failRunning(id uuid.UUID, runCtx context.Context, cause error, executionResult *storage.CampaignExecutionResult) {
 	cctx, cancel := o.cleanupCtx()
 	defer cancel()
 	o.mu.Lock()
@@ -941,7 +998,8 @@ func (o *Orchestrator) failRunning(id uuid.UUID, runCtx context.Context, cause e
 	} else if runCtx.Err() != nil && cause == nil {
 		reason = "cancelled: " + runCtx.Err().Error()
 	}
-	if err := o.d.Store.TransitionCampaignStatus(cctx, id, StatusRunning, status, storage.CampaignUpdate{}); err != nil {
+	if err := o.d.Store.TransitionCampaignStatus(cctx, id, StatusRunning, status,
+		storage.CampaignUpdate{ExecutionResult: executionResult}); err != nil {
 		if !errors.Is(err, storage.ErrNotPending) { // not already terminal: surface it
 			slog.ErrorContext(cctx, "orchestrator: could not finalize campaign", "campaign", id, "err", err)
 		}

@@ -24,6 +24,28 @@ export interface Campaign {
   mttd_seconds: number | null
   created_at: string
   updated_at: string
+  execution_status?: string
+}
+export interface CampaignExecutionExpectation { type: string; result: string }
+export interface CampaignExecutionTrace {
+  status: string
+  action: string
+  time?: string
+  message?: string
+  message_truncated?: boolean
+  structured_output?: Record<string, unknown>
+  structured_output_truncated?: boolean
+}
+export interface CampaignExecutionResult {
+  atomic_testing_id?: string
+  state?: string
+  openaev_status?: string
+  started_at?: string
+  completed_at?: string
+  expectations?: CampaignExecutionExpectation[]
+  traces_available: boolean
+  traces_truncated?: boolean
+  traces?: CampaignExecutionTrace[]
 }
 export interface VerdictInfo {
   id: string; verdict: Verdict; mttd_seconds: number | null; events_found: number
@@ -44,7 +66,8 @@ export interface Approval {
   decided_by: string | null; decided_at: string | null; reason: string | null; expires_at: string
 }
 export interface CampaignDetail {
-  campaign: Campaign; verdict: VerdictInfo | null; gaps: Gap[]; sigma_rules: SigmaRule[]; approval: Approval | null
+  campaign: Campaign; execution_result?: CampaignExecutionResult | null
+  verdict: VerdictInfo | null; gaps: Gap[]; sigma_rules: SigmaRule[]; approval: Approval | null
 }
 export interface Page<T> { items: T[]; total: number; limit: number; offset: number }
 export interface Inject {

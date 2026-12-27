@@ -28,6 +28,9 @@ type fake struct {
 	endpoints                       []map[string]any
 	statuses                        []any // successive inject_status.status_name; nil => no status object
 	createCode, launchCode, getCode int
+	traceCode                       int
+	traceBody                       any
+	traceInjectID                   string
 }
 
 func (f *fake) with(fn func()) {
@@ -105,6 +108,17 @@ func newFake(t *testing.T, retries int) (*fake, *Client) {
 					"tracking_sent_date": "2026-12-18T12:00:00Z", "tracking_end_date": "2026-12-18T12:00:05Z"}
 			}
 			reply(200, doc)
+		case key == "GET "+pathExecutionTraces:
+			f.traceInjectID = r.URL.Query().Get("injectId")
+			if f.traceCode != 0 {
+				reply(f.traceCode, map[string]any{"message": "trace error"})
+				return
+			}
+			if f.traceBody == nil {
+				reply(200, map[string]any{"status_main_traces": []any{}})
+				return
+			}
+			reply(200, f.traceBody)
 		default:
 			w.WriteHeader(404)
 		}
@@ -155,6 +169,70 @@ func TestFireCreatesThenLaunchesOnceAgainstResolvedAsset(t *testing.T) {
 	}
 	if f.calls("POST "+pathAtomic) != 1 {
 		t.Error("second create sent")
+	}
+}
+
+func TestGetExecutionTracesParsesOpenAEVOutput(t *testing.T) {
+	f, c := newFake(t, 0)
+	f.traceBody = map[string]any{"status_main_traces": []any{
+		map[string]any{
+			"execution_status": "EXECUTED", "execution_action": "EXECUTION",
+			"execution_time": "2026-12-18T12:00:05Z", "execution_message": "command completed",
+			"execution_structured_output": map[string]any{"finding": "none"},
+		},
+	}}
+	got, err := c.GetExecutionTraces(context.Background(), "AT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.traceInjectID != "AT 1" || len(got.Traces) != 1 {
+		t.Fatalf("query id=%q traces=%+v", f.traceInjectID, got)
+	}
+	trace := got.Traces[0]
+	if trace.Status != "EXECUTED" || trace.Action != "EXECUTION" || trace.Message != "command completed" ||
+		trace.Time == nil || trace.Time.Format(time.RFC3339) != "2026-12-18T12:00:05Z" ||
+		string(trace.StructuredOutput) != `{"finding":"none"}` {
+		t.Errorf("trace = %+v", trace)
+	}
+	if _, err := c.GetExecutionTraces(context.Background(), ""); err == nil {
+		t.Fatal("empty atomic testing id accepted")
+	}
+}
+
+func TestParseResultKeepsOpenAEVStatusAndExpectationSummary(t *testing.T) {
+	res, err := parseResult([]byte(`{
+		"inject_id":"AT1",
+		"inject_status":{"status_name":"EXECUTED","tracking_sent_date":"2026-12-18T12:00:00Z","tracking_end_date":"2026-12-18T12:00:05Z"},
+		"inject_expectation_results":[{"type":"DETECTION","avgResult":"SUCCESS"}]
+	}`), "campaign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusCompleted || res.ExecutionStatus != "EXECUTED" || len(res.Expectations) != 1 ||
+		res.Expectations[0] != (ExpectationResult{Type: "DETECTION", Result: "SUCCESS"}) {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestParseExecutionTracesBoundsUntrustedOutput(t *testing.T) {
+	traces := make([]map[string]any, maxExecutionTraces+1)
+	for i := range traces {
+		traces[i] = map[string]any{
+			"execution_message":           strings.Repeat("x", maxTraceMessageRunes+1),
+			"execution_structured_output": map[string]any{"large": strings.Repeat("y", maxStructuredOutputBytes)},
+		}
+	}
+	body, err := json.Marshal(map[string]any{"status_main_traces": traces})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseExecutionTraces(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Traces) != maxExecutionTraces || !got.Truncated ||
+		!got.Traces[0].MessageTruncated || !got.Traces[0].StructuredOutputTruncated {
+		t.Fatalf("trace limits not applied: %+v", got)
 	}
 }
 

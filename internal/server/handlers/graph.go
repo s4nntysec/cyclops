@@ -54,7 +54,8 @@ func (a *api) missionGraph(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sid := fmt.Sprintf("s%d", s.Seq)
-		sn := graphNode{ID: sid, Type: "step", Label: *s.InjectID, Data: map[string]any{"seq": s.Seq, "why": s.Rationale}}
+		sn := graphNode{ID: sid, Type: "step", Label: *s.InjectID,
+			Data: map[string]any{"seq": s.Seq, "action": s.Action, "why": s.Rationale}}
 		if s.Outcome != nil {
 			sn.Status = *s.Outcome
 		}
@@ -71,6 +72,10 @@ func (a *api) missionGraph(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sn.Data["technique_id"] = c.TechniqueID
+		sn.Data["execution_result"] = c.ExecutionResult
+		if sn.Status == "" && c.ExecutionResult != nil {
+			sn.Status = c.ExecutionResult.State
+		}
 		nodes[len(nodes)-1] = sn
 		v, err := a.Store.GetVerdictByCampaign(ctx, *s.CampaignID)
 		if err != nil {

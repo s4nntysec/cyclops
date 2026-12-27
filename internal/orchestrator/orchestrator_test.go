@@ -144,6 +144,9 @@ func (f *fakeStore) TransitionCampaignStatus(_ context.Context, id uuid.UUID, fr
 	if u.AuthorizedBy != nil {
 		c.AuthorizedBy = u.AuthorizedBy
 	}
+	if u.ExecutionResult != nil {
+		c.ExecutionResult = u.ExecutionResult
+	}
 	return nil
 }
 func (f *fakeStore) UpdatePlanItemStatus(_ context.Context, id uuid.UUID, status string) error {
@@ -197,6 +200,8 @@ type fakeOpenAEV struct {
 	fireErr  error
 	waitRes  *openaev.InjectResult
 	waitErr  error
+	traces   *openaev.ExecutionTraceSet
+	traceErr error
 	fireHook func()
 	fireRaw  map[string]any
 	mu       sync.Mutex
@@ -228,6 +233,9 @@ func (f *fakeOpenAEV) CancelAtomic(context.Context, string) error {
 }
 func (f *fakeOpenAEV) GetCampaignStatus(context.Context, string) (*openaev.InjectResult, error) {
 	return nil, nil
+}
+func (f *fakeOpenAEV) GetExecutionTraces(context.Context, string) (*openaev.ExecutionTraceSet, error) {
+	return f.traces, f.traceErr
 }
 func (f *fakeOpenAEV) WaitForCompletion(context.Context, string, time.Duration, time.Duration) (*openaev.InjectResult, error) {
 	f.log.add("wait")
@@ -689,6 +697,31 @@ func TestDryRunNeverExecutesAndProducesNoVerdict(t *testing.T) {
 	}
 	if r.oa.fires[0].dry != true {
 		t.Error("dry run reached OpenAEV as a real run")
+	}
+}
+
+func TestExecutionResultIsPersistedForCampaign(t *testing.T) {
+	r := newRig(t, nil)
+	started, completed := fixedNow.Add(-time.Minute), fixedNow
+	r.oa.fireRaw = map[string]any{"atomic_testing_id": "AT1"}
+	r.oa.waitRes = &openaev.InjectResult{
+		Status: openaev.StatusCompleted, ExecutionStatus: "EXECUTED",
+		StartedAt: &started, CompletedAt: &completed,
+		Expectations: []openaev.ExpectationResult{{Type: "DETECTION", Result: "SUCCESS"}},
+		Raw:          map[string]any{"atomic_testing_id": "AT1"},
+	}
+	r.oa.traces = &openaev.ExecutionTraceSet{Traces: []openaev.ExecutionTrace{{
+		Status: "EXECUTED", Action: "EXECUTION", Time: &completed, Message: "command completed",
+	}}}
+	res := r.submit(t, nil)
+	r.o.Wait()
+
+	got := r.st.get(res.Campaign.ID).ExecutionResult
+	if got == nil || got.AtomicTestingID != "AT1" || got.OpenAEVStatus != "EXECUTED" ||
+		got.State != openaev.StatusCompleted || !got.TracesAvailable || len(got.Traces) != 1 ||
+		got.Traces[0].Message != "command completed" || len(got.Expectations) != 1 ||
+		got.Expectations[0].Result != "SUCCESS" {
+		t.Fatalf("execution result = %+v", got)
 	}
 }
 

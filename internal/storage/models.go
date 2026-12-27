@@ -9,32 +9,62 @@ import (
 
 // Campaign is one execution of an inject against a canary host.
 type Campaign struct {
-	ID           uuid.UUID
-	TechniqueID  string
-	InjectID     string
-	TargetHost   string
-	TargetUser   *string
-	Status       string // planned|running|completed|aborted|error
-	Mode         string // measure|execute
-	InitiatedBy  string
-	AuthorizedBy *string
-	T0           *time.Time
-	TExpectedEnd *time.Time
-	Verdict      *string // detected|partial|miss|inconclusive
-	MTTDSeconds  *int
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	Metadata     map[string]any
+	ID              uuid.UUID
+	TechniqueID     string
+	InjectID        string
+	TargetHost      string
+	TargetUser      *string
+	Status          string // planned|running|completed|aborted|error
+	Mode            string // measure|execute
+	InitiatedBy     string
+	AuthorizedBy    *string
+	T0              *time.Time
+	TExpectedEnd    *time.Time
+	Verdict         *string // detected|partial|miss|inconclusive
+	MTTDSeconds     *int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Metadata        map[string]any
+	ExecutionStatus *string
+	ExecutionResult *CampaignExecutionResult
+}
+
+type CampaignExecutionResult struct {
+	AtomicTestingID string                         `json:"atomic_testing_id,omitempty"`
+	State           string                         `json:"state,omitempty"`
+	OpenAEVStatus   string                         `json:"openaev_status,omitempty"`
+	StartedAt       *time.Time                     `json:"started_at,omitempty"`
+	CompletedAt     *time.Time                     `json:"completed_at,omitempty"`
+	Expectations    []CampaignExecutionExpectation `json:"expectations,omitempty"`
+	TracesAvailable bool                           `json:"traces_available"`
+	TracesTruncated bool                           `json:"traces_truncated,omitempty"`
+	Traces          []CampaignExecutionTrace       `json:"traces,omitempty"`
+}
+
+type CampaignExecutionExpectation struct {
+	Type   string `json:"type"`
+	Result string `json:"result"`
+}
+
+type CampaignExecutionTrace struct {
+	Status                    string          `json:"status"`
+	Action                    string          `json:"action"`
+	Time                      *time.Time      `json:"time,omitempty"`
+	Message                   string          `json:"message,omitempty"`
+	MessageTruncated          bool            `json:"message_truncated,omitempty"`
+	StructuredOutput          json.RawMessage `json:"structured_output,omitempty"`
+	StructuredOutputTruncated bool            `json:"structured_output_truncated,omitempty"`
 }
 
 // CampaignUpdate carries optional fields applied by UpdateCampaignStatus.
 // Nil fields leave the stored value unchanged.
 type CampaignUpdate struct {
-	AuthorizedBy *string
-	T0           *time.Time
-	TExpectedEnd *time.Time
-	Verdict      *string
-	MTTDSeconds  *int
+	AuthorizedBy    *string
+	T0              *time.Time
+	TExpectedEnd    *time.Time
+	Verdict         *string
+	MTTDSeconds     *int
+	ExecutionResult *CampaignExecutionResult
 }
 
 // Verdict is the correlated SIEM outcome of a campaign.

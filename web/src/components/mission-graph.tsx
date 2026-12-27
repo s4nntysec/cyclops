@@ -3,8 +3,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Maximize2, Minus, Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import type { GraphNode, MissionGraph } from '@/lib/types'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { CampaignExecutionResultDetails } from '@/components/campaign-execution-result'
+import { useT } from '@/components/providers'
+import type { CampaignExecutionResult, GraphNode, MissionGraph } from '@/lib/types'
 
 // Left-to-right exploration flow: mission -> inject run -> SIEM verdict -> gap -> Sigma draft.
 const COLS: GraphNode['type'][] = ['mission', 'step', 'verdict', 'gap', 'sigma']
@@ -45,6 +47,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…'
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(', ') : '—')
 
 function Evidence({ n }: { n: GraphNode }) {
+  const t = useT()
   const d = n.data ?? {}
   const rows: [string, string][] = []
   if (n.type === 'verdict') {
@@ -53,13 +56,18 @@ function Evidence({ n }: { n: GraphNode }) {
       ['Host', String(d.target_host ?? '—')], ['Matched events', String(d.events_found ?? 0)],
       ['Attribution', d.attribution === 'marker' ? `Implant marker (${d.marker_events ?? 0} event(s) tied to this run)` : 'Host + time window only'], ['Reason', String(d.reason ?? '—')])
   } else if (n.type === 'step') {
-    rows.push(['Why this inject', String(d.why ?? '—')], ['Technique', String(d.technique_id ?? '—')])
+    rows.push(['Step', `#${d.seq ?? '—'}`], ['Action', String(d.action ?? 'run')],
+      ['Outcome', n.status ?? '—'], ['Why this inject', String(d.why ?? '—')],
+      ['Technique', String(d.technique_id ?? '—')])
   } else if (n.type === 'gap') {
     rows.push(['Technique', String(d.technique_id ?? '—')], ['Description', String(d.description ?? '—')], ['Resolved', d.resolved ? 'yes' : 'no'])
   } else if (n.type === 'mission') {
     rows.push(['Host', String(d.target_host ?? '—')], ['Planner', String(d.planner ?? '—')], ['Mode', `${d.mode}${d.dry_run ? ' (dry run)' : ''}`])
   } else rows.push(['Status', n.status ?? '—'])
   const events = Array.isArray(d.events) ? (d.events as Record<string, string | boolean>[]) : []
+  const execution = d.execution_result && typeof d.execution_result === 'object'
+    ? d.execution_result as CampaignExecutionResult
+    : null
   return (
     <div className="space-y-3 text-sm">
       <div className="flex items-center gap-2">
@@ -74,6 +82,12 @@ function Evidence({ n }: { n: GraphNode }) {
       {n.type === 'verdict' && !!d.siem_query && (
         <details><summary className="cursor-pointer text-muted-foreground">SIEM query used</summary>
           <pre className="mt-1 max-h-48 overflow-auto rounded bg-muted p-2 text-xs">{String(d.siem_query)}</pre></details>)}
+      {n.type === 'step' && (
+        <div className="space-y-2 border-t pt-3">
+          <div className="font-medium">{t('campDetail.executionResult')}</div>
+          <CampaignExecutionResultDetails result={execution} />
+        </div>
+      )}
     </div>
   )
 }
@@ -85,6 +99,7 @@ function LegendSwatch({ color, kind }: { color: string; kind: 'node' | 'edge' })
 }
 
 export function MissionGraphView({ graph }: { graph: MissionGraph }) {
+  const t = useT()
   const [sel, setSel] = useState<string>('m')
   const [view, setView] = useState({ x: 0, y: 0, k: 1 })
   const [size, setSize] = useState({ w: 800, h: 520 })
@@ -173,6 +188,7 @@ export function MissionGraphView({ graph }: { graph: MissionGraph }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+      <p className="col-span-full -mb-2 text-xs text-muted-foreground">{t('missionDetail.graphHint')}</p>
       <div
         ref={wrapRef}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={onUp}
@@ -220,7 +236,12 @@ export function MissionGraphView({ graph }: { graph: MissionGraph }) {
               const on = n.id === sel
               return (
                 <g key={n.id} transform={`translate(${p.x},${p.y})`} onClick={() => setSel(n.id)} className="cursor-pointer"
-                  role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setSel(n.id)} aria-label={`${n.type} ${n.label}`}>
+                  role="button" tabIndex={0} onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setSel(n.id)
+                    }
+                  }} aria-pressed={on} aria-label={`${n.type} ${n.label}`}>
                   <rect width={W} height={H} rx={11} className="fill-card" stroke={on ? 'hsl(var(--ring))' : status} strokeWidth={on ? 2.5 : 1.4} />
                   <rect width={6} height={H} rx={3} fill={status} />
                   <rect x={13} y={11} width={22} height={22} rx={6} fill={TYPE_COLOR[n.type]} fillOpacity={0.16} />
@@ -254,6 +275,7 @@ export function MissionGraphView({ graph }: { graph: MissionGraph }) {
       </div>
 
       <Card className="h-fit">
+        <CardHeader className="pb-2"><CardTitle className="text-sm">{t('missionDetail.selectedBlock')}</CardTitle></CardHeader>
         <CardContent className="p-4">{node ? <Evidence n={node} /> : null}</CardContent>
       </Card>
     </div>

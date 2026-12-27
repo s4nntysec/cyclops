@@ -15,26 +15,43 @@ import (
 // structs and keep internal fields (password hashes, raw SIEM queries) out.
 
 type campaignView struct {
-	ID           uuid.UUID  `json:"id"`
-	TechniqueID  string     `json:"technique_id"`
-	InjectID     string     `json:"inject_id"`
-	TargetHost   string     `json:"target_host"`
-	TargetUser   *string    `json:"target_user"`
-	Status       string     `json:"status"`
-	Mode         string     `json:"mode"`
-	InitiatedBy  string     `json:"initiated_by"`
-	AuthorizedBy *string    `json:"authorized_by"`
-	T0           *time.Time `json:"t0"`
-	TExpectedEnd *time.Time `json:"t_expected_end"`
-	Verdict      *string    `json:"verdict"`
-	MTTDSeconds  *int       `json:"mttd_seconds"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID              uuid.UUID  `json:"id"`
+	TechniqueID     string     `json:"technique_id"`
+	InjectID        string     `json:"inject_id"`
+	TargetHost      string     `json:"target_host"`
+	TargetUser      *string    `json:"target_user"`
+	Status          string     `json:"status"`
+	Mode            string     `json:"mode"`
+	InitiatedBy     string     `json:"initiated_by"`
+	AuthorizedBy    *string    `json:"authorized_by"`
+	T0              *time.Time `json:"t0"`
+	TExpectedEnd    *time.Time `json:"t_expected_end"`
+	Verdict         *string    `json:"verdict"`
+	MTTDSeconds     *int       `json:"mttd_seconds"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	ExecutionStatus *string    `json:"execution_status,omitempty"`
 }
 
 func toCampaign(c *storage.Campaign) campaignView {
-	return campaignView{c.ID, c.TechniqueID, c.InjectID, c.TargetHost, c.TargetUser, c.Status, c.Mode, c.InitiatedBy,
-		c.AuthorizedBy, c.T0, c.TExpectedEnd, c.Verdict, c.MTTDSeconds, c.CreatedAt, c.UpdatedAt}
+	v := campaignView{
+		ID: c.ID, TechniqueID: c.TechniqueID, InjectID: c.InjectID, TargetHost: c.TargetHost,
+		TargetUser: c.TargetUser, Status: c.Status, Mode: c.Mode, InitiatedBy: c.InitiatedBy,
+		AuthorizedBy: c.AuthorizedBy, T0: c.T0, TExpectedEnd: c.TExpectedEnd, Verdict: c.Verdict,
+		MTTDSeconds: c.MTTDSeconds, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+	if c.ExecutionStatus != nil {
+		v.ExecutionStatus = c.ExecutionStatus
+	} else if c.ExecutionResult != nil {
+		status := c.ExecutionResult.OpenAEVStatus
+		if status == "" {
+			status = c.ExecutionResult.State
+		}
+		if status != "" {
+			v.ExecutionStatus = &status
+		}
+	}
+	return v
 }
 
 type verdictView struct {

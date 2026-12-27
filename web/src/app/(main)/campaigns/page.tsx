@@ -4,6 +4,7 @@ import { Suspense, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -70,6 +71,7 @@ function Campaigns() {
                     <TableHead>{t('col.mode')}</TableHead>
                     <TableHead>{t('col.status')}</TableHead>
                     <TableHead>{t('col.verdict')}</TableHead>
+                    <TableHead>{t('campDetail.executionResult')}</TableHead>
                     <TableHead>{t('col.by')}</TableHead>
                     <TableHead>{t('col.created')}</TableHead>
                     <TableHead className="pr-6" />
@@ -86,6 +88,7 @@ function Campaigns() {
                       <TableCell>{c.mode}</TableCell>
                       <TableCell><StatusBadge status={c.status} /></TableCell>
                       <TableCell><VerdictBadge verdict={c.verdict} /></TableCell>
+                      <TableCell>{c.execution_status ? <Badge variant="secondary">{c.execution_status}</Badge> : '—'}</TableCell>
                       <TableCell>{c.initiated_by}</TableCell>
                       <TableCell className="text-muted-foreground">{dt(c.created_at)}</TableCell>
                       <TableCell className="pr-6">
