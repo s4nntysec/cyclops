@@ -55,11 +55,11 @@ function SidebarBody({ user, count, path, onNavigate }: {
     router.replace('/login/')
   }
   return (
-    <div className="flex h-full flex-col gap-3 p-3">
+    <div className="flex h-full flex-col gap-4 p-4">
       <div className="flex h-10 items-center px-2">
         <Brand />
       </div>
-      <nav className="flex-1 space-y-1 overflow-y-auto" aria-label="main">
+      <nav className="flex-1 space-y-1 overflow-y-auto pr-1" aria-label="main">
         {NAV.filter(([k]) => k !== 'settings' || user.role === 'admin').map(([k, href, Icon]) => {
           const active = path.startsWith(href.slice(0, -1))
           return (
@@ -68,8 +68,8 @@ function SidebarBody({ user, count, path, onNavigate }: {
               asChild
               variant={active ? 'secondary' : 'ghost'}
               className={cn(
-                'h-9 w-full justify-start gap-2 px-2 font-normal',
-                active && 'bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary',
+                'h-10 w-full justify-start gap-2.5 border-l-2 border-transparent px-3 font-normal text-sidebar-foreground/75 transition-colors hover:text-sidebar-foreground',
+                active && 'border-primary bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary',
               )}
             >
               <Link href={href} onClick={onNavigate} aria-current={active ? 'page' : undefined}>
@@ -156,7 +156,7 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
         {t('nav.skip')}
       </a>
       <div className="flex min-h-screen bg-muted/30">
-        <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r bg-sidebar text-sidebar-foreground md:block">
+        <aside className="sticky top-0 hidden h-screen w-60 shrink-0 border-r border-sidebar-border/70 bg-sidebar text-sidebar-foreground md:block">
           <SidebarBody user={user} count={count} path={path} />
         </aside>
 
@@ -179,8 +179,10 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
               <Badge variant="secondary" className="ml-auto" aria-label={t('nav.pending', { n: count })}>{count}</Badge>
             )}
           </header>
-          <main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 outline-none sm:p-6 lg:p-8">
-            {children}
+          <main id="main" tabIndex={-1} className="min-w-0 flex-1 p-4 outline-none sm:p-6 xl:p-8">
+            <div className="mx-auto w-full max-w-[1680px]">
+              {children}
+            </div>
           </main>
         </div>
       </div>

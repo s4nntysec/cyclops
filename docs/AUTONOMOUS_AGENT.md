@@ -1,8 +1,8 @@
 # Agente autônomo de purple team (execução real via ThreatOps / OpenAEV-compatible)
 
-> **Status:** **Fase 1 implementada e validada no simlab/lab** (núcleo autônomo, simlab,
-> UI, orçamento, autoaprovação, auditoria e kill switch). **Fases 2 e 3 pendentes**:
-> integração real com o ThreatOps e piloto em canários reais. Veja a seção 11.
+> **Status:** **Fase 1 implementada** (núcleo autônomo, UI, orçamento, autoaprovação,
+> auditoria e kill switch). **Fases 2 e 3 pendentes**: integração real com o ThreatOps
+> e piloto em canários reais. Veja a seção 11.
 > Este documento registra a decisão de evoluir o CyclOps de "planner que escolhe injects
 > aprovados" para um **agente autônomo de purple team**, com execução real em canários via
 > **ThreatOps** (a ferramenta interna baseada no OpenAEV), e detalha como será a integração
@@ -416,16 +416,10 @@ ligar isso em qualquer ambiente:
 **Fase 1 — Núcleo autônomo no CyclOps (sem execução real ainda). ✅ concluída (2026-12-26)**
 - Tools novas no planner, validação, persistência de injects gerados, autoaprovação atrás das
   flags, orçamento, auditoria, kill switch e UI básica.
-- Estender o `simlab` para aceitar um contrato de comando simulado e provar o loop completo
-  (LLM cria inject -> autoaprova -> campanha -> veredito -> itera -> para) sem tocar host.
-- Aceite: missão autônoma no lab cria pelo menos um inject novo, executa e fecha o ciclo;
-  com `CYCLOPS_AUTONOMOUS_ENABLED=false` a API recusa; host fora da allow-list é recusado;
-  abortar impede novos passos e revoga os injects gerados.
-- Resultado da validação: no lab com LLM real, uma missão autônoma criou 2 injects
-  (`linux-file-dir-discovery` e `linux-discovery-command`), autoaprovou, executou pelo
-  contrato de comando simulado, recebeu vereditos `miss` e revogou os injects ao terminar;
-  um segundo teste abortou a missão com um inject ativo e confirmou missão `aborted` e
-  inject revogado (`approved=false`, `revoked=true`).
+- Testes automatizados cobrem as flags, o escopo, orçamento, auditoria, kill switch e
+  revogação dos injects gerados. A execução ponta a ponta depende do contrato real do ThreatOps.
+- Aceite para esta fase: com `CYCLOPS_AUTONOMOUS_ENABLED=false` a API recusa a missão;
+  hosts fora da allow-list são recusados; abortar impede novos passos e revoga os injects gerados.
 
 **Fase 2 — Adaptador ThreatOps real.**
 - Implementar no `internal/openaev`/`internal/threatops` o envio de `inject_content`,
@@ -488,14 +482,13 @@ Implementado e testado:
   criador, satisfazendo os CHECKs); falha no banco faz rollback do catálogo. A aprovação
   autônoma é revogada no fim, aborto, restart órfão e no boot
   (`RevokeAllAgentInjects`); os registros permanecem para revisão humana.
-- **Orquestrador/OpenAEV/simlab:** `FireInject` envia `inject_content`
+- **Orquestrador/OpenAEV:** `FireInject` envia `inject_content`
   (`interpreter`, `command`, `timeout_seconds`, `cleanup_command`); o orquestrador reconhece
   apenas injects `source=agent` aprovados por `autonomous-mode` com comando/interpretador/
   timeout válidos, dispensa o gate humano (auditando `auto_approved`/`auto_approver`) e
   mantém claim atômico, escopo, governador e auditoria. Aborto de campanha running tenta
-  `CancelAtomic` best-effort. `simlab` aceita o contrato de comando
-  `a0000000-0000-4000-8000-000000000012`, gera eventos determinísticos por interpretador
-  e implementa cancelamento.
+  `CancelAtomic` best-effort. O contrato de comando, o cancelamento e a idempotência ainda
+  precisam ser validados contra o ThreatOps real.
 - **API/UI:** `POST /missions` aceita `autonomous` e recusa com flag desligada; detalhe da
   missão inclui `autonomous`, passos `create_inject` com o inject aninhado e lista
   `injects` gerados (comando/cleanup para revisão); catálogo expõe `source`, `mission_id`,
@@ -506,8 +499,6 @@ Implementado e testado:
   4000, orçamento de injects gerados, blast alto só no modo autônomo, kill switch,
   visualização de scripts, badges de agente/auto-aprovado/revogado, filtro por missão e
   card de configurações.
-- **Lab:** `lab/up.sh` liga as flags autônomas e o contrato simulado; `lab/demo.py
-  --autonomous` exercita o ciclo completo.
 - **Testes:** `CYCLOPS_TEST_DB_URL=... go test -p 1 ./...` passou (incluindo novos testes de
   autonomia no agente, restore de injects de agente no boot e handlers de RBAC/flag);
   `web`: `tsc --noEmit`, `npm run test:i18n` e `npm run build` passaram.
@@ -517,7 +508,7 @@ Ainda pendente (Fases 2/3):
 - Integração real com o ThreatOps: contrato de comando real, aprovação de execução no lado
   do ThreatOps, parse de exit code/erro, cancelamento real e idempotência; hoje o envio de
   `inject_content` e `CancelAtomic` segue o contrato OpenAEV-compatible implementado no
-  cliente e validado contra o `simlab`.
+  cliente e ainda precisa ser validado contra uma instância real.
 - Descoberta do contrato por label/tipo quando `CYCLOPS_OPENAEV_COMMAND_CONTRACT_ID` não
   está definido (hoje o UUID explícito é obrigatório).
 - Promoção manual de inject gerado para o catálogo reutilizável (hoje o registro aprovado

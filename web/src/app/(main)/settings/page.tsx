@@ -272,10 +272,10 @@ export default function Settings() {
       )}
       <ErrorAlert error={save.error} />
       <Tabs defaultValue="llm">
-        <TabsList>
-          <TabsTrigger value="llm">{t('settings.llm')}</TabsTrigger>
-          <TabsTrigger value="connections">{t('settings.connections')}</TabsTrigger>
-          <TabsTrigger value="scope">{t('settings.scope')}</TabsTrigger>
+        <TabsList className="grid h-auto w-full grid-cols-3 sm:inline-grid sm:w-auto sm:grid-cols-none">
+          <TabsTrigger value="llm" className="whitespace-normal px-2 text-xs leading-tight sm:px-3 sm:text-sm">{t('settings.llm')}</TabsTrigger>
+          <TabsTrigger value="connections" className="whitespace-normal px-2 text-xs leading-tight sm:px-3 sm:text-sm">{t('settings.connections')}</TabsTrigger>
+          <TabsTrigger value="scope" className="whitespace-normal px-2 text-xs leading-tight sm:px-3 sm:text-sm">{t('settings.scope')}</TabsTrigger>
         </TabsList>
         <TabsContent value="llm">
           <LLMSettingsCard />
