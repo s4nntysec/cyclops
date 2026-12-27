@@ -14,6 +14,23 @@ O CyclOps **não** cria payloads, exploits ou comandos: o planner apenas escolhe
 
 > Modo autônomo com geração de injects/comandos pelo LLM e execução real via ThreatOps é apenas **planejado** por enquanto; o contrato-alvo está em [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md).
 
+## Sumário
+
+- [Funcionalidades](#funcionalidades)
+- [Segurança e limites](#segurança-e-limites)
+- [Arquitetura e stack](#arquitetura-e-stack)
+  - [Estrutura do repositório](#estrutura-do-repositório)
+- [Requisitos](#requisitos)
+- [Configuração](#configuração)
+  - [LLM OpenAI-compatible](#llm-openai-compatible)
+- [Como rodar](#como-rodar)
+  - [Docker Compose](#docker-compose)
+  - [Binário local](#binário-local)
+- [Implementar OpenAEV (ThreatOps) e FortiSIEM](#implementar-openaev-threatops-e-fortisiem)
+- [API e uso rápido](#api-e-uso-rápido)
+- [Testes e qualidade](#testes-e-qualidade)
+- [Documentação](#documentação)
+
 ---
 
 ## Funcionalidades
